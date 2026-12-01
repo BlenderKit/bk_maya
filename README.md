@@ -43,6 +43,11 @@ bookmarks, score, complexity, or quality (high-to-low or low-to-high).
 otherwise. The selection is saved and applies to subsequent searches and
 infinite scrolling.
 
+Search tiles show **Free**, **Full Plan**, or **Private** access below the
+thumbnail when that information is available. The separate lock icon indicates
+whether the current account can download the asset; access is also shown in
+its details.
+
 ## Repository layout
 - [bk_maya/](bk_maya) — the Maya plugin (core, UI, plugins, vendored libs)
 - [bk_maya/bk_proxor/](bk_maya/bk_proxor) — proxor mesh-preview submodule (`.prx` / `.prxc`)

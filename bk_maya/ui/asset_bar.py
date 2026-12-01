@@ -10,7 +10,7 @@ from filling the available width.
 
 - Placeholder tiles shown immediately on search; populated as data arrives.
 - ``thumbnail_notready.jpg`` used as the placeholder image (matches Blender addon).
-- Icon-backed FREE / price / cc0 / royalty-free badge overlays.
+- Free, Full Plan and private access labels, plus price and status overlays.
 - Right-click → detail popup (name, author, description, tags, price, links).
 - Vertical scrollbar always visible.
 - Smooth exponential-easing wheel scroll.
@@ -256,7 +256,9 @@ class AssetDetailDialog(QDialog):
         author_name = author.get("fullName", "") or asset.get("authorUsername", "")
         _row("Author", author_name)
         _row("Type", (asset.get("assetType") or "").capitalize())
-        is_free = asset.get("isFree", False)
+        access = _access_badge(asset)
+        _row("Access", access[0] if access else "")
+        is_free = asset.get("isFree", False) and not asset.get("isPrivate", False)
         price = asset.get("priceExVatFormatted") or asset.get("price")
         _row("Price", "FREE" if is_free else (str(price) if price else "—"))
         _row("License", _license_label(asset))
@@ -448,22 +450,14 @@ def _license_icon_pix(asset: dict[str, Any], size: int = _BADGE_SIZE) -> QPixmap
     return None
 
 
-def _main_badge_pix(asset: dict[str, Any]) -> QPixmap | None:
-    """Return the primary badge pixmap for a tile (FREE / sale / cc0 / rf)."""
-    is_free = bool(asset.get("isFree", False))
-    if is_free:
-        return bk_icons.icon("free_plan", size=_BADGE_SIZE)
-
-    lic = (asset.get("license") or "").lower()
-    if lic in ("cc_zero", "cc-zero", "cc0"):
-        return bk_icons.icon("cc0", size=_BADGE_SIZE)
-    if lic == "royalty_free":
-        return bk_icons.icon("royalty_free", size=_BADGE_SIZE)
-
-    price = asset.get("priceExVatFormatted") or asset.get("price")
-    if price:
-        return bk_icons.icon("sale_purple", size=_BADGE_SIZE)
-
+def _access_badge(asset: dict[str, Any]) -> tuple[str, str] | None:
+    """Return the access label and background color independently of download permission."""
+    if asset.get("isPrivate"):
+        return "Private", "#666666"
+    if asset.get("isFree") is True:
+        return "Free", "#6b7d30"
+    if asset.get("isFree") is False:
+        return "Full Plan", "#b35935"
     return None
 
 
@@ -514,8 +508,7 @@ class AssetTile(QFrame):
 
     - Placeholder: shows ``thumbnail_notready.jpg`` (same as Blender addon).
     - ``populate(asset)`` fills with real data and starts thumb download.
-    - Icon-backed badges: FREE (free_plan.png), CC0 (cc0.png), sale (sale_purple.png),
-      verification status (vs_validated.png etc.) at bottom-right.
+    - Access and price labels, lock, verification and bookmark badges.
     - Right-click → context menu → ``AssetDetailDialog``.
     """
 
@@ -547,7 +540,13 @@ class AssetTile(QFrame):
         self._show_notready()
         root.addWidget(self._thumb)
 
-        # Top-left: price / FREE text badge
+        self._access_label = QLabel()
+        self._access_label.setAttribute(Qt.WA_TransparentForMouseEvents)
+        self._access_label.setAlignment(Qt.AlignCenter)
+        self._access_label.hide()
+        root.addWidget(self._access_label, alignment=Qt.AlignHCenter)
+
+        # Top-left: price label
         self._badge_text = QLabel(self._thumb)
         self._badge_text.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._badge_text.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
@@ -584,7 +583,7 @@ class AssetTile(QFrame):
         self._name.setStyleSheet("color: #555; font-size: 11px;")
         root.addWidget(self._name)
 
-        self.setFixedSize(cell_w, self._thumb_sz + 36)
+        self.setFixedSize(cell_w, self._thumb_sz + 52)
 
     # ── Public API ────────────────────────────────────────────────────────
 
@@ -602,13 +601,16 @@ class AssetTile(QFrame):
         name = asset.get("name", "Unnamed")
         self._name.setText(name[:30])
         self._name.setStyleSheet("color: #dedede; font-size: 12px;")
-        self.setToolTip(name)
+        access = _access_badge(asset)
+        self.setToolTip(f"{name}\n{access[0]}" if access else name)
+        if access:
+            self._set_badge_text(self._access_label, access[0], access[1])
 
         # ── Price badge (top-left) — only shown for paid assets ──────────
         if not asset.get("isFree", False):
             price = asset.get("priceExVatFormatted") or asset.get("price")
             if price:
-                self._set_badge_text(str(price), "#ffffff", "#9620d1")
+                self._set_badge_text(self._badge_text, str(price), "#9620d1")
 
         # ── Lock badge (bottom-right) — shown when asset can't be downloaded
         if not asset.get("canDownload", True):
@@ -655,16 +657,16 @@ class AssetTile(QFrame):
         thumb_sz = max(32, cell_w - 8)
         self._thumb_sz = thumb_sz
         self._thumb.setFixedSize(thumb_sz, thumb_sz)
-        self.setFixedSize(cell_w, thumb_sz + 36)
+        self.setFixedSize(cell_w, thumb_sz + 52)
 
         if self._thumb_path:
             self._apply_pix(self._thumb_path)
         else:
             self._show_notready()
 
-        if self._lock_badge.isVisible():
+        if not self._lock_badge.isHidden():
             self._lock_badge.move(thumb_sz - _BADGE_SIZE - 4, thumb_sz - _BADGE_SIZE - 4)
-        if self._vs_badge.isVisible():
+        if not self._vs_badge.isHidden():
             self._vs_badge.move(thumb_sz - _BADGE_SIZE - 4, 4)
         if not self._is_placeholder:
             self._bookmark_badge.move(4, thumb_sz - _BADGE_SIZE - 4)
@@ -782,16 +784,17 @@ class AssetTile(QFrame):
             pix.fill(QColor("#1e1e1e"))
         self._thumb.setPixmap(pix)
 
-    def _set_badge_text(self, text: str, color: str, bg: str) -> None:
-        self._badge_text.setText(text)
-        self._badge_text.setStyleSheet(
+    def _set_badge_text(self, label: QLabel, text: str, bg: str) -> None:
+        label.setText(text)
+        label.setStyleSheet(
             f"background: {bg}; border-radius: 3px; "
-            f"font-size: 9px; font-weight: bold; color: {color}; padding: 1px 5px;"
+            "font-size: 9px; font-weight: bold; color: #ffffff; padding: 1px 5px;"
         )
-        self._badge_text.adjustSize()
-        self._badge_text.move(4, 4)
-        self._badge_text.show()
-        self._badge_text.raise_()
+        label.adjustSize()
+        if label is self._badge_text:
+            label.move(4, 4)
+        label.show()
+        label.raise_()
 
     def _apply_pix(self, path: str) -> None:
         pix = QPixmap(path)
@@ -877,7 +880,7 @@ class _TileContainer(QWidget):
             self.setFixedHeight(8)
             return
 
-        cell_h = max(32, cell_w - 8) + 36
+        cell_h = max(32, cell_w - 8) + 52
         margin = 4
 
         for idx, tile in enumerate(tiles):
