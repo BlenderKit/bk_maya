@@ -1401,6 +1401,30 @@ class _DownloadController:
 # ---------------------------------------------------------------------------
 
 
+def ensure_download_access(asset: dict[str, Any]) -> bool:
+    """Explain denied access before placement or a download can start."""
+    if asset.get("canDownload", True) != 0:
+        return True
+
+    if asset.get("isPrivate"):
+        message = "This private asset is not available to the current account."
+    elif asset.get("isForSale"):
+        message = "This asset must be purchased before it can be downloaded."
+    elif asset.get("isFree") is False:
+        message = (
+            "This asset requires a Full Plan. Log in with a Full Plan account, "
+            "or upgrade your plan, then refresh the search."
+        )
+    else:
+        message = "This asset is not available to the current account. Log in and refresh the search."
+
+    log.info("Asset download blocked: %s", message)
+    from qtpy.QtWidgets import QMessageBox
+
+    QMessageBox.information(QApplication.activeWindow(), "Asset access", message)
+    return False
+
+
 def download_asset(
     asset: dict[str, Any],
     *,
@@ -1419,6 +1443,9 @@ def download_asset(
     """
     if cmds is None:
         log.warning("download_asset called outside Maya — ignored.")
+        return
+
+    if not ensure_download_access(asset):
         return
 
     ctrl = _DownloadController(

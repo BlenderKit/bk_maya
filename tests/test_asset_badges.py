@@ -1,4 +1,4 @@
-"""Asset access and status badges using Maya's Qt runtime."""
+"""Thumbnail padlock regressions using Maya's Qt runtime."""
 
 import importlib
 import os
@@ -26,73 +26,105 @@ class AssetBadgesTest(unittest.TestCase):
         tile.populate(asset)
         return tile
 
-    def test_access_labels_are_independent_of_download_permission(self):
+    def test_padlock_matches_blender_download_permission(self):
         cases = (
-            ({"isFree": True, "canDownload": False}, "Free", True),
-            ({"isFree": False, "canDownload": False}, "Full Plan", True),
-            ({"isFree": False, "canDownload": True}, "Full Plan", False),
-            ({"isPrivate": True, "isFree": True, "canDownload": True}, "Private", False),
+            ({"isFree": False, "canDownload": False}, True),
+            ({"isFree": False, "canDownload": 0}, True),
+            ({"isFree": False, "canDownload": True}, False),
+            ({"isFree": True, "canDownload": True}, False),
+            ({"isFree": True, "canDownload": False}, True),
+            ({}, False),
+            ({"canDownload": None}, False),
         )
-        for asset, label, locked in cases:
+        for asset, locked in cases:
             with self.subTest(asset=asset):
                 tile = self.tile(asset)
-                self.assertEqual(tile._access_label.text(), label)
-                self.assertFalse(tile._access_label.isHidden())
                 self.assertEqual(not tile._lock_badge.isHidden(), locked)
+                if locked:
+                    self.assertFalse(tile._lock_badge.pixmap().isNull())
+                labels = [label.text() for label in tile.findChildren(self.ui.QLabel)]
+                self.assertNotIn("Free", labels)
+                self.assertNotIn("Full Plan", labels)
+                self.assertNotIn("Private", labels)
 
-    def test_missing_access_data_is_not_mislabeled(self):
-        tile = self.tile({"canDownload": False})
-        self.assertTrue(tile._access_label.isHidden())
-        self.assertFalse(tile._lock_badge.isHidden())
-
-    def test_access_does_not_cover_thumbnail_badges_after_resize(self):
-        tile = self.tile(
-            {"isFree": False, "canDownload": False, "verificationStatus": "uploaded"},
-        )
-        tile.show()
-        self.app.processEvents()
-        self.assertEqual(tile._access_label.text(), "Full Plan")
-        self.assertFalse(tile._vs_badge.isHidden())
+    def test_padlock_stays_in_thumbnail_corner_after_resize(self):
+        tile = self.tile({"isFree": False, "canDownload": False})
         for width in (128, 64):
             tile.resize_to(width)
-            self.app.processEvents()
-            self.assertGreaterEqual(tile._access_label.y(), tile._thumb.geometry().bottom())
-            self.assertTrue(tile.rect().contains(tile._access_label.geometry()))
-            self.assertFalse(tile._vs_badge.geometry().intersects(tile._lock_badge.geometry()))
+            self.assertEqual(tile._lock_badge.x(), tile._thumb.width() - self.ui._BADGE_SIZE - 4)
+            self.assertEqual(tile._lock_badge.y(), tile._thumb.height() - self.ui._BADGE_SIZE - 4)
+            self.assertTrue(tile._thumb.rect().contains(tile._lock_badge.geometry()))
+
+    def test_tile_keeps_original_compact_layout(self):
+        tile = self.tile({"isFree": False, "canDownload": True})
+        tile.show()
+        self.app.processEvents()
+        layout = tile.layout()
+        self.assertEqual(layout.count(), 2)
+        self.assertIs(layout.itemAt(0).widget(), tile._thumb)
+        self.assertIs(layout.itemAt(1).widget(), tile._name)
 
     def test_price_badge_is_preserved(self):
         tile = self.tile({"isFree": False, "priceExVatFormatted": "$5"})
-        self.assertEqual(tile._access_label.text(), "Full Plan")
         self.assertEqual(tile._badge_text.text(), "$5")
         self.assertFalse(tile._badge_text.isHidden())
 
-    def test_reflow_reserves_space_for_access_labels(self):
-        container = self.ui._TileContainer()
-        self.addCleanup(container.deleteLater)
-        tiles = [self.ui.AssetTile(64, container) for _ in range(2)]
-        for tile in tiles:
-            tile.populate({"isFree": False})
-        container.reflow(tiles, 1, 64)
-        self.assertGreater(tiles[1].y(), tiles[0].geometry().bottom())
-        self.assertGreater(container.height(), tiles[1].geometry().bottom())
+    def test_locked_actions_show_notice_without_placement_or_download(self):
+        from qtpy.QtWidgets import QMessageBox
 
-    def test_detail_dialog_shows_same_access(self):
-        from qtpy.QtWidgets import QFormLayout
+        from bk_maya.core import download
+        from bk_maya.ui import placement
 
-        for asset, expected in (
-            ({"isFree": True}, "Free"),
-            ({"isFree": False, "canDownload": True}, "Full Plan"),
-            ({"isPrivate": True, "isFree": True}, "Private"),
-            ({}, "—"),
+        for asset_type in ("model", "material", "hdr"):
+            asset = {"assetType": asset_type, "isFree": False, "canDownload": False}
+            for action, args in (
+                (placement.start_drag, (asset, "")),
+                (placement.place_at_origin, (asset, "")),
+                (download.download_asset, (asset,)),
+            ):
+                with (
+                    self.subTest(asset_type=asset_type, action=action),
+                    patch.object(QMessageBox, "information") as notice,
+                    patch.object(placement.DragSession, "get") as session,
+                    patch.object(placement, "_is_material_asset") as material_check,
+                    patch.object(download, "_DownloadController") as controller,
+                ):
+                    action(*args)
+                    notice.assert_called_once()
+                    self.assertIn("Full Plan", notice.call_args.args[2])
+                    session.assert_not_called()
+                    material_check.assert_not_called()
+                    controller.assert_not_called()
+
+    def test_downloadable_full_plan_asset_is_not_blocked(self):
+        from qtpy.QtWidgets import QMessageBox
+
+        from bk_maya.core import download
+        from bk_maya.ui import placement
+
+        asset = {"isFree": False, "canDownload": True}
+        with (
+            patch.object(QMessageBox, "information") as notice,
+            patch.object(placement.DragSession, "get") as session,
+            patch.object(download, "_DownloadController") as controller,
+            patch.object(download, "_active_jobs", []),
         ):
-            with self.subTest(asset=asset):
-                dialog = self.ui.AssetDetailDialog(asset)
-                self.addCleanup(dialog.deleteLater)
-                form = dialog.findChild(QFormLayout)
-                for row in range(form.rowCount()):
-                    label = form.itemAt(row, QFormLayout.LabelRole).widget()
-                    if label.text() == "<b>Access</b>":
-                        self.assertEqual(form.itemAt(row, QFormLayout.FieldRole).widget().text(), expected)
-                        break
-                else:
-                    self.fail("Access row not found")
+            placement.start_drag(asset, "")
+            session.return_value.start.assert_called_once_with(asset, "", delay_locator=True)
+            download.download_asset(asset)
+            controller.return_value.start.assert_called_once_with()
+            notice.assert_not_called()
+
+    def test_access_notice_does_not_mislabel_private_or_for_sale_assets(self):
+        from qtpy.QtWidgets import QMessageBox
+
+        from bk_maya.core import download
+
+        for flags, expected in (
+            ({"isPrivate": True}, "private"),
+            ({"isForSale": True}, "purchased"),
+            ({}, "not available"),
+        ):
+            with self.subTest(flags=flags), patch.object(QMessageBox, "information") as notice:
+                self.assertFalse(download.ensure_download_access({"canDownload": False, **flags}))
+                self.assertIn(expected, notice.call_args.args[2])

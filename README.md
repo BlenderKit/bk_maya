@@ -43,10 +43,11 @@ bookmarks, score, complexity, or quality (high-to-low or low-to-high).
 otherwise. The selection is saved and applies to subsequent searches and
 infinite scrolling.
 
-Search tiles show **Free**, **Full Plan**, or **Private** access below the
-thumbnail when that information is available. The separate lock icon indicates
-whether the current account can download the asset; access is also shown in
-its details.
+Like Blender, search thumbnails show a small padlock when the API reports
+that the current account cannot download an asset. Downloadable assets have
+no access badge, including Full Plan assets available to a Full Plan account.
+Clicking or dragging a locked asset shows an access notice without starting
+placement or a download.
 
 ## Repository layout
 - [bk_maya/](bk_maya) — the Maya plugin (core, UI, plugins, vendored libs)
