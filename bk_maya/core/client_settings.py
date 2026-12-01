@@ -39,6 +39,7 @@ _MIN_BLENDER_MAJOR = 5  # mirrors blender_runner.MIN_BLENDER_MAJOR
 
 _lock = threading.Lock()
 _applied_revision: int = -1
+_applied_version: str | None = None
 _last_snapshot: dict[str, Any] = {}
 _offered_local_blender = False
 _listeners: list[Callable[[], None]] = []
@@ -89,19 +90,21 @@ def get_variable(variable: str, plugin: str = PLUGIN_NAME, default: str = "") ->
 def on_snapshot(snap: dict[str, Any]) -> None:
     """Apply an incoming settings Snapshot (called from the report poller).
 
-    Debounced by ``revision``: snapshots older than or equal to the last applied
-    one are ignored, so a repeated broadcast never re-applies.
+    Debounced by ``revision`` within each Client version: older or repeated
+    broadcasts are ignored.
     """
     try:
         revision = int(snap.get("revision", 0))
     except (TypeError, ValueError):
         revision = 0
 
-    global _applied_revision, _last_snapshot
+    global _applied_revision, _applied_version, _last_snapshot
     with _lock:
-        if revision <= _applied_revision:
+        version = snap.get("version")
+        if version == _applied_version and revision <= _applied_revision:
             return
         _applied_revision = revision
+        _applied_version = version
         _last_snapshot = snap
 
     changed = _adopt(snap)
@@ -128,10 +131,29 @@ def _adopt(snap: dict[str, Any]) -> bool:
     changed = False
 
     # Shared server: the Client is authoritative for which server everyone uses.
-    server = (snap.get("shared") or {}).get("server") or ""
-    if server and server != global_vars.SERVER:
-        log.info("Adopting server from Client: %s", server)
-        global_vars.SERVER = server
+    shared = snap.get("shared") or {}
+    if not isinstance(shared, dict):
+        log.warning("Ignoring malformed shared Client settings")
+        shared = {}
+    if "server" in shared:
+        server = shared["server"]
+        if not isinstance(server, str):
+            log.warning("Ignoring non-text server address from Client settings")
+        elif server.strip().rstrip("/") != global_vars.SERVER:
+            try:
+                global_vars.set_server(server)
+            except ValueError as exc:
+                log.warning("Ignoring invalid Client server setting: %s", exc)
+            else:
+                log.info("Adopting server from Client: %s", global_vars.SERVER)
+
+    if "usage_data_opt_out" in shared:
+        opt_out = shared["usage_data_opt_out"]
+        if not isinstance(opt_out, bool):
+            log.warning("Ignoring non-boolean usage-data setting from Client")
+        elif _prefs_mod.prefs.send_usage_data != (not opt_out):
+            _prefs_mod.prefs.send_usage_data = not opt_out
+            changed = True
 
     # Blender executable: adopt the Client's best entry meeting our minimum.
     best = _best_client_blender(snap)

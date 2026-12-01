@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 from logging import DEBUG, INFO, WARNING
 from typing import Any
+from urllib.parse import urlsplit
 
 # ── Logging levels ────────────────────────────────────────────────────────────
 
@@ -26,6 +27,24 @@ if os.environ.get("BLENDKIT_DEBUG", "0") == "1":
 
 SERVER: str = os.environ.get("BLENDKIT_SERVER", "https://www.blendkit.com")
 """Base URL for the Blendkit API.  Override with BLENDKIT_SERVER env-var."""
+
+
+def set_server(server: str) -> None:
+    """Set a validated Client-provided HTTP(S) base URL."""
+    server = server.strip().rstrip("/")
+    parsed = urlsplit(server)
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.username is not None
+        or parsed.password is not None
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise ValueError("Server must be an HTTP(S) base URL without credentials, query or fragment")
+    global SERVER
+    SERVER = server
+
 
 # ── Client ────────────────────────────────────────────────────────────────────
 

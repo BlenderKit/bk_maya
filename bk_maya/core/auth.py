@@ -29,8 +29,7 @@ import webbrowser
 from collections.abc import Callable
 from typing import Any
 
-from ..api import client as api
-from . import client_lib, secret_store
+from . import client_lib, global_vars, secret_store
 
 log = logging.getLogger(__name__)
 
@@ -364,7 +363,7 @@ def login(timeout: float = 180.0) -> bool:
 
     redirect_uri = f"http://localhost:{port}/consumer/exchange/"
     auth_url = (
-        f"{api.BASE_URL}/o/authorize"
+        f"{global_vars.SERVER}/o/authorize"
         f"?client_id={client_lib.OAUTH_CLIENT_ID}"
         f"&response_type=code"
         f"&state={state}"
