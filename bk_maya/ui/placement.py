@@ -2391,11 +2391,19 @@ class DragSession(QObject):  # type: ignore
 
 def start_drag(asset_data: dict[str, Any], thumb_path: str) -> None:
     """Entry point for drag from asset bar. Starts drag session, but delays locator creation until mouse enters viewport."""
+    from ..core.download import ensure_download_access
+
+    if not ensure_download_access(asset_data):
+        return
     DragSession.get().start(asset_data, thumb_path, delay_locator=True)
 
 
 def place_at_origin(asset_data: dict[str, Any], thumb_path: str) -> None:
     """Place asset at (0,0,0) immediately (no drag)."""
+    from ..core.download import ensure_download_access
+
+    if not ensure_download_access(asset_data):
+        return
     # Materials must be dropped onto a mesh — a click (no drag) has no target,
     # so there is nothing to place at the origin. Hint the user to drag instead.
     if _is_material_asset(asset_data):

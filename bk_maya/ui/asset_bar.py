@@ -10,7 +10,7 @@ from filling the available width.
 
 - Placeholder tiles shown immediately on search; populated as data arrives.
 - ``thumbnail_notready.jpg`` used as the placeholder image (matches Blender addon).
-- Icon-backed FREE / price / cc0 / royalty-free badge overlays.
+- Price and status badge overlays on thumbnails.
 - Right-click → detail popup (name, author, description, tags, price, links).
 - Vertical scrollbar always visible.
 - Smooth exponential-easing wheel scroll.
@@ -448,25 +448,6 @@ def _license_icon_pix(asset: dict[str, Any], size: int = _BADGE_SIZE) -> QPixmap
     return None
 
 
-def _main_badge_pix(asset: dict[str, Any]) -> QPixmap | None:
-    """Return the primary badge pixmap for a tile (FREE / sale / cc0 / rf)."""
-    is_free = bool(asset.get("isFree", False))
-    if is_free:
-        return bk_icons.icon("free_plan", size=_BADGE_SIZE)
-
-    lic = (asset.get("license") or "").lower()
-    if lic in ("cc_zero", "cc-zero", "cc0"):
-        return bk_icons.icon("cc0", size=_BADGE_SIZE)
-    if lic == "royalty_free":
-        return bk_icons.icon("royalty_free", size=_BADGE_SIZE)
-
-    price = asset.get("priceExVatFormatted") or asset.get("price")
-    if price:
-        return bk_icons.icon("sale_purple", size=_BADGE_SIZE)
-
-    return None
-
-
 def _verification_pix(asset: dict[str, Any]) -> QPixmap | None:
     """Return verification-status badge (vs_*.png), or None.
 
@@ -514,8 +495,7 @@ class AssetTile(QFrame):
 
     - Placeholder: shows ``thumbnail_notready.jpg`` (same as Blender addon).
     - ``populate(asset)`` fills with real data and starts thumb download.
-    - Icon-backed badges: FREE (free_plan.png), CC0 (cc0.png), sale (sale_purple.png),
-      verification status (vs_validated.png etc.) at bottom-right.
+    - Price, lock, verification and bookmark badges on the thumbnail.
     - Right-click → context menu → ``AssetDetailDialog``.
     """
 
@@ -547,7 +527,7 @@ class AssetTile(QFrame):
         self._show_notready()
         root.addWidget(self._thumb)
 
-        # Top-left: price / FREE text badge
+        # Top-left: price label
         self._badge_text = QLabel(self._thumb)
         self._badge_text.setAttribute(Qt.WA_TransparentForMouseEvents)
         self._badge_text.setAlignment(Qt.AlignVCenter | Qt.AlignLeft)
@@ -611,7 +591,7 @@ class AssetTile(QFrame):
                 self._set_badge_text(str(price), "#ffffff", "#9620d1")
 
         # ── Lock badge (bottom-right) — shown when asset can't be downloaded
-        if not asset.get("canDownload", True):
+        if asset.get("canDownload", True) == 0:
             lock_pix = bk_icons.icon("locked", size=_BADGE_SIZE)
             if lock_pix and not lock_pix.isNull():
                 self._lock_badge.setPixmap(lock_pix)
@@ -662,9 +642,9 @@ class AssetTile(QFrame):
         else:
             self._show_notready()
 
-        if self._lock_badge.isVisible():
+        if not self._lock_badge.isHidden():
             self._lock_badge.move(thumb_sz - _BADGE_SIZE - 4, thumb_sz - _BADGE_SIZE - 4)
-        if self._vs_badge.isVisible():
+        if not self._vs_badge.isHidden():
             self._vs_badge.move(thumb_sz - _BADGE_SIZE - 4, 4)
         if not self._is_placeholder:
             self._bookmark_badge.move(4, thumb_sz - _BADGE_SIZE - 4)
