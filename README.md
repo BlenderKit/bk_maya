@@ -32,6 +32,9 @@ It is a port of the official Blender add-on built on:
 - The shared Go `blenderkit-client` for downloads, auth and search
 - A vendored `qtpy` / `requests` / `packaging` (see [bk_maya/lib](bk_maya/lib))
 
+The shared Client controls the API server and usage-data opt-out. Maya mirrors
+these settings from Client reports without writing them back.
+
 ### Result ordering
 
 Use the **Order** dropdown directly below **Filters** to sort by newest/oldest,

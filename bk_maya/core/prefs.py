@@ -55,6 +55,9 @@ class _Prefs:
     tips_on_start: bool = True
     """Show usage tips on Maya startup."""
 
+    send_usage_data: bool = True
+    """Mirror the Client's shared usage-data preference."""
+
     thumbnail_size: int = 128
     """Thumbnail tile size in the asset bar (pixels, 48-256)."""
 

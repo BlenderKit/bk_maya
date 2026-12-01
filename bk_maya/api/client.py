@@ -14,10 +14,9 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-log = logging.getLogger(__name__)
+from ..core import global_vars
 
-BASE_URL = "https://www.blendkit.com"
-API_V1 = f"{BASE_URL}/api/v1"
+log = logging.getLogger(__name__)
 
 # -------------------------------------------------------------------------
 # Internal helpers
@@ -73,15 +72,13 @@ def _request(
 # -------------------------------------------------------------------------
 
 CLIENT_ID = "IdFRwa3SGA8eMpzhRVFMg5Ts8sPK93xBjif93x0F"
-TOKEN_URL = f"{BASE_URL}/o/token/"
-REVOKE_URL = f"{BASE_URL}/o/revoke-token/"
 
 
 def exchange_code_for_tokens(code: str, code_verifier: str, redirect_uri: str) -> dict[str, Any]:
     """Exchange an OAuth2 authorisation code for access + refresh tokens."""
     return _request(
         "POST",
-        TOKEN_URL,
+        f"{global_vars.SERVER}/o/token/",
         data={
             "grant_type": "authorization_code",
             "client_id": CLIENT_ID,
@@ -96,7 +93,7 @@ def refresh_tokens(refresh_token: str) -> dict[str, Any]:
     """Use a refresh token to obtain a new access token."""
     return _request(
         "POST",
-        TOKEN_URL,
+        f"{global_vars.SERVER}/o/token/",
         data={
             "grant_type": "refresh_token",
             "client_id": CLIENT_ID,
@@ -110,7 +107,7 @@ def revoke_token(token: str) -> None:
     try:
         _request(
             "POST",
-            REVOKE_URL,
+            f"{global_vars.SERVER}/o/revoke-token/",
             data={"client_id": CLIENT_ID, "token": token},
         )
     except Exception as exc:
@@ -119,7 +116,7 @@ def revoke_token(token: str) -> None:
 
 def get_profile(api_key: str) -> dict[str, Any]:
     """Return the authenticated user's profile."""
-    return _request("GET", f"{API_V1}/me/", api_key=api_key)
+    return _request("GET", f"{global_vars.SERVER}/api/v1/me/", api_key=api_key)
 
 
 # -------------------------------------------------------------------------
@@ -140,7 +137,7 @@ def rate_asset(
     """
     if not api_key:
         raise ValueError("rate_asset requires an API key (must be logged in)")
-    url = f"{API_V1}/assets/{asset_id}/rating/{rating_type}/"
+    url = f"{global_vars.SERVER}/api/v1/assets/{asset_id}/rating/{rating_type}/"
     try:
         return _request("PUT", url, data={"score": value}, api_key=api_key)
     except urllib.error.HTTPError as exc:
@@ -153,14 +150,12 @@ def get_asset_ratings(asset_id: str, api_key: str) -> dict[str, Any]:
     """Return the current user's submitted ratings for an asset."""
     if not api_key:
         return {}
-    return _request("GET", f"{API_V1}/assets/{asset_id}/rating/", api_key=api_key)
+    return _request("GET", f"{global_vars.SERVER}/api/v1/assets/{asset_id}/rating/", api_key=api_key)
 
 
 # -------------------------------------------------------------------------
 # Search endpoint
 # -------------------------------------------------------------------------
-
-SEARCH_URL = f"{API_V1}/search/"
 
 ASSET_TYPES = ("model", "material", "scene", "hdr", "brush", "printable")
 
@@ -173,7 +168,7 @@ def build_search_url(
     extra_params: dict[str, Any] | None = None,
     next_url: str = "",
 ) -> str:
-    """Return the full ``https://www.blendkit.com/api/v1/search/?...`` URL.
+    """Return the search URL for the current server.
 
     When *next_url* is supplied (cursor pagination) it is returned verbatim.
     The Go client expects this URL as the ``urlquery`` field of an
@@ -228,7 +223,7 @@ def build_search_url(
         "addon_version": "0.1.0",
         "addon_type": "maya",
     }
-    return f"{SEARCH_URL}?query={query_str}&{urllib.parse.urlencode(other)}"
+    return f"{global_vars.SERVER}/api/v1/search/?query={query_str}&{urllib.parse.urlencode(other)}"
 
 
 def search(
@@ -312,7 +307,7 @@ def search(
         "addon_type": "maya",
     }
 
-    url = f"{SEARCH_URL}?query={query_str}&{urllib.parse.urlencode(other)}"
+    url = f"{global_vars.SERVER}/api/v1/search/?query={query_str}&{urllib.parse.urlencode(other)}"
     return _request("GET", url, api_key=api_key)
 
 
