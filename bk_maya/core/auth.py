@@ -142,10 +142,15 @@ def _generate_pkce_pair() -> tuple[str, str]:
 
 _login_event = threading.Event()
 _login_error: str = ""
+_last_auth_error = ""
 
 # Refresh suppression so concurrent get_api_key() calls only fire one /refresh.
 _refresh_inflight = False
 _refresh_lock = threading.Lock()
+_refresh_started_at = 0.0
+_refresh_retry_after = 0.0
+_refresh_retry_count = 0
+_REFRESH_REQUEST_TIMEOUT = 60.0
 
 # Cached numeric id of the logged-in user (for "My assets only" search).
 # Populated asynchronously from a ``profiles/get_user_profile`` client task and
@@ -160,6 +165,7 @@ _profile_listeners: list[Callable[[], None]] = []
 # (i.e. a transition from logged-out to logged-in, not a token refresh). Used
 # by open UI such as the asset bar to refresh itself.
 _login_listeners: list[Callable[[], None]] = []
+_auth_error_listeners: list[Callable[[str], None]] = []
 
 
 def _invalidate_user_id() -> None:
@@ -170,7 +176,8 @@ def _invalidate_user_id() -> None:
 
 def _on_login_task(result: dict[str, Any], status: str, message: str) -> None:
     """Callback registered with the client for every ``login`` task."""
-    global _login_error, _refresh_inflight
+    global _login_error, _last_auth_error, _refresh_inflight, _refresh_started_at
+    global _refresh_retry_after, _refresh_retry_count
     if status == "finished" and result.get("access_token"):
         # Distinguish a fresh login from a routine token refresh so we only
         # poke the UI when the logged-in state actually changes.
@@ -183,12 +190,49 @@ def _on_login_task(result: dict[str, Any], status: str, message: str) -> None:
         }
         _save_tokens(tokens)
         _invalidate_user_id()
+        _last_auth_error = ""
+        with _refresh_lock:
+            _refresh_inflight = False
+            _refresh_started_at = 0.0
+            _refresh_retry_after = 0.0
+            _refresh_retry_count = 0
         # Eagerly fetch the profile so "My assets only" works on first use.
         fetch_profile()
         # Trigger the asset bar (and any other UI) to refresh on fresh login.
         if not was_logged_in:
             _notify_login_listeners()
         log.info("Blendkit tokens received from client.")
+    elif result.get("refresh_error") is True:
+        with _refresh_lock:
+            if not _refresh_inflight:
+                return
+            _refresh_inflight = False
+            _refresh_started_at = 0.0
+        if result.get("reauth_required") is True or str(result.get("error_code", "")).lower() == "invalid_grant":
+            _clear_tokens()
+            _invalidate_user_id()
+            with _refresh_lock:
+                _refresh_retry_after = 0.0
+                _refresh_retry_count = 0
+            _last_auth_error = "Your Blendkit login expired. Please log in again."
+            _notify_auth_error(_last_auth_error)
+        else:
+            _schedule_refresh_retry()
+            if result.get("retryable") is True or not result.get("refresh_error"):
+                log.warning("Could not refresh Blendkit login; retry scheduled: %s", message)
+            else:
+                log.warning(
+                    "Could not refresh Blendkit login; credentials preserved, retry deferred: %s",
+                    message,
+                )
+        return
+    elif _refresh_inflight:
+        with _refresh_lock:
+            _refresh_inflight = False
+            _refresh_started_at = 0.0
+        _schedule_refresh_retry()
+        log.warning("Could not refresh Blendkit login; retry scheduled: %s", message)
+        return
     else:
         _login_error = message or "Login failed"
         log.error("Login task failed: %s", _login_error)
@@ -260,6 +304,30 @@ def add_login_listener(cb: Callable[[], None]) -> None:
         _login_listeners.append(cb)
 
 
+def add_auth_error_listener(cb: Callable[[str], None]) -> None:
+    if cb not in _auth_error_listeners:
+        _auth_error_listeners.append(cb)
+
+
+def remove_auth_error_listener(cb: Callable[[str], None]) -> None:
+    try:
+        _auth_error_listeners.remove(cb)
+    except ValueError:
+        pass
+
+
+def _notify_auth_error(message: str) -> None:
+    for cb in tuple(_auth_error_listeners):
+        try:
+            cb(message)
+        except Exception:
+            log.exception("Auth error listener raised")
+
+
+def last_auth_error() -> str:
+    return _last_auth_error
+
+
 def remove_login_listener(cb: Callable[[], None]) -> None:
     """Unregister a callback previously added with :func:`add_login_listener`."""
     try:
@@ -274,6 +342,15 @@ def _notify_login_listeners() -> None:
             cb()
         except Exception:
             log.exception("Login listener raised")
+
+
+def _schedule_refresh_retry() -> None:
+    global _refresh_started_at, _refresh_retry_after, _refresh_retry_count
+    with _refresh_lock:
+        _refresh_started_at = 0.0
+        delay = min(30 * (2 ** min(_refresh_retry_count, 10)), 15 * 60)
+        _refresh_retry_count += 1
+        _refresh_retry_after = time.monotonic() + delay
 
 
 def fetch_profile() -> None:
@@ -325,11 +402,27 @@ def get_api_key() -> str:
 
 def _request_refresh(refresh: str, old_api_key: str) -> None:
     """Fire-and-forget refresh via the client (deduped)."""
-    global _refresh_inflight
+    global _refresh_inflight, _refresh_started_at, _refresh_retry_after, _refresh_retry_count
+    timed_out = False
     with _refresh_lock:
+        now = time.monotonic()
         if _refresh_inflight:
-            return
-        _refresh_inflight = True
+            if now - _refresh_started_at < _REFRESH_REQUEST_TIMEOUT:
+                return
+            _refresh_inflight = False
+            _refresh_started_at = 0.0
+            delay = min(30 * (2 ** min(_refresh_retry_count, 10)), 15 * 60)
+            _refresh_retry_count += 1
+            _refresh_retry_after = now + delay
+            timed_out = True
+        if not timed_out:
+            if now < _refresh_retry_after:
+                return
+            _refresh_inflight = True
+            _refresh_started_at = now
+    if timed_out:
+        log.warning("Token refresh timed out; retry scheduled.")
+        return
     try:
         client_lib.ensure_running()
         client_lib.refresh_token(refresh, old_api_key)
@@ -337,6 +430,8 @@ def _request_refresh(refresh: str, old_api_key: str) -> None:
     except Exception as exc:
         with _refresh_lock:
             _refresh_inflight = False
+            _refresh_started_at = 0.0
+        _schedule_refresh_retry()
         log.warning("Token refresh request failed: %s", exc)
 
 
@@ -344,7 +439,8 @@ def login(timeout: float = 180.0) -> bool:
     """Open the browser OAuth flow. Blocks until the client reports a login
     task or *timeout* elapses. Returns True on success.
     """
-    global _login_error
+    global _login_error, _last_auth_error
+    _last_auth_error = ""
 
     client_lib.ensure_running()
     port = client_lib._active_port
@@ -388,6 +484,8 @@ def login(timeout: float = 180.0) -> bool:
 
 def logout() -> None:
     """Revoke tokens on the server and clear local storage."""
+    global _last_auth_error, _refresh_inflight, _refresh_started_at
+    global _refresh_retry_after, _refresh_retry_count
     tokens = _load_tokens()
     refresh = tokens.get("refresh_token", "")
     access = tokens.get("access_token", "")
@@ -399,6 +497,12 @@ def logout() -> None:
             log.warning("Client-side logout failed: %s", exc)
     _clear_tokens()
     _invalidate_user_id()
+    _last_auth_error = ""
+    with _refresh_lock:
+        _refresh_inflight = False
+        _refresh_started_at = 0.0
+        _refresh_retry_after = 0.0
+        _refresh_retry_count = 0
     try:
         from . import bookmarks
 

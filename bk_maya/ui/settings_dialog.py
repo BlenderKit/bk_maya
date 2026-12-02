@@ -558,8 +558,11 @@ class _AccountTab(QWidget):
             masked = key[:6] + "…" + key[-4:] if len(key) > 10 else "●●●●●●"
             self._key_lbl.setText(masked)
         else:
-            self._status_lbl.setText("○ Not logged in")
-            self._status_lbl.setStyleSheet("color: #888; font-size: 13px;")
+            error = auth.last_auth_error()
+            self._status_lbl.setText(error or "○ Not logged in")
+            self._status_lbl.setStyleSheet(
+                "color: #c62828; font-size: 13px;" if error else "color: #888; font-size: 13px;"
+            )
             self._key_lbl.setText("—")
         self._login_btn.setEnabled(not logged_in)
         self._logout_btn.setEnabled(logged_in)
