@@ -88,6 +88,16 @@ def _on_login_state_changed() -> None:
 auth.add_login_listener(_on_login_state_changed)
 
 
+def _on_auth_error(message: str) -> None:
+    bar = _current_bar
+    if bar is None:
+        return
+    QTimer.singleShot(0, lambda: bar.show_login_expired(message))
+
+
+auth.add_auth_error_listener(_on_auth_error)
+
+
 # ---------------------------------------------------------------------------
 # Smooth-scrolling QScrollArea  (also emits viewport_resized)
 # ---------------------------------------------------------------------------
@@ -2183,6 +2193,11 @@ class AssetBarWidget(QWidget):
         """
         self._settings_tab = settings_tab
         self._login_banner.show_error(message, retry_label="Dismiss", primary_dismiss=True)
+        self._login_banner.setVisible(True)
+
+    def show_login_expired(self, message: str) -> None:
+        self._settings_tab = "Account"
+        self._login_banner.show_error(message, retry_label="Log in")
         self._login_banner.setVisible(True)
 
     def _on_search(self, query: str, asset_type: str) -> None:
