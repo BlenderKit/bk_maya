@@ -37,7 +37,7 @@ try:
 
     PLUGIN_VERSION = _get_version()
 except Exception:  # pragma: no cover - defensive: never block plug-in load
-    PLUGIN_VERSION = "0.1.dev"
+    PLUGIN_VERSION = "1.0.dev"
 
 VENDOR = "Blender Kit s.r.o."
 _MENU_NAME = "BlendkitMenu"
@@ -112,6 +112,7 @@ def _ensure_paths(plugin_dir: str) -> None:
 
 
 def _build_menu() -> None:
+    """Create the Blendkit menu, including links to the GitHub issue forms."""
     import maya.cmds as cmds  # type: ignore
     import maya.mel as mel  # type: ignore
 
@@ -161,6 +162,19 @@ def _build_menu() -> None:
         label="Check for Updates…",
         annotation="Check GitHub for a newer Blendkit release",
         command=("import bk_maya.plugins.maya_plugin as _mp; _mp.check_for_updates_interactive()"),
+    )
+
+    cmds.menuItem(divider=True)
+
+    cmds.menuItem(
+        label="Report a Bug…",
+        annotation="Open a GitHub bug report with environment information",
+        command="import bk_maya.core.issue_reporting as _ir; _ir.open_bug_report()",
+    )
+    cmds.menuItem(
+        label="Request a Feature…",
+        annotation="Open the GitHub feature request form",
+        command="import bk_maya.core.issue_reporting as _ir; _ir.open_feature_request()",
     )
 
     cmds.menuItem(divider=True)

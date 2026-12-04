@@ -8,39 +8,57 @@ body:
 
         #### Before reporting a bug, please ensure the following:
         - You have installed the [latest version of Blendkit](https://github.com/blenderkit/bk_maya/releases/latest), as the latest release may include a fix for your issue.
-        - You have restarted Blender after updating Blendkit. Skipping a restart can lead to unusual bugs; a restart often resolves issues immediately.
+        - You have restarted Maya after updating Blendkit.
         - You have searched for similar issues in the [Blendkit issues](https://github.com/blenderkit/bk_maya/issues). Existing threads may offer workarounds or solutions.
 
-        #### 3-Step Quick Help:
-        1. Uninstall Blendkit.
-        2. Install the [latest version of Blendkit](https://github.com/blenderkit/bk_maya/releases/latest) via Maya's UI, using the .zip file.
-        3. Restart Maya.
+        See the [installation instructions](https://github.com/BlenderKit/bk_maya#installation)
+        for how to update or reinstall the Maya module.
 
   - type: textarea
     id: description
     attributes:
       label: Bug Description
-      description: |
-        Please describe the problem, the expected behavior, and any deviation from it. Including a screenshot is helpful, providing environment information is more beneficial, and adding a complete log is most advantageous (see below).
-      value: |
-        When I...
-
-        ### Environment Information - Bug happens on:
-        - Blendkit-maya version: v3.y.z
-        - Maya version and source (autodesk.com, Steam, package manager, etc.): vX.Y.Z (from: )
-        - Operating system & architecture: Win10/Win11 (x86_64/ARM64), MacOS (Intel/Apple Silicon), Debian/Ubuntu/Fedora... (x86_64/ARM64)
-        - Using VPN, proxy, or firewall? (Yes/No/Not sure, please describe if applicable):
+      description: Describe the problem, expected behavior, and what actually happened.
     validations:
       required: true
+
+  - type: input
+    id: blendkit_version
+    attributes:
+      label: Blendkit for Maya version
+      description: Find this in the Blendkit menu or Maya Plug-in Manager.
+    validations:
+      required: true
+
+  - type: input
+    id: maya_version
+    attributes:
+      label: Maya version
+    validations:
+      required: true
+
+  - type: input
+    id: operating_system
+    attributes:
+      label: Operating system and architecture
+      description: Include the OS version and whether your CPU is x86_64 or ARM64.
+    validations:
+      required: true
+
+  - type: input
+    id: python_version
+    attributes:
+      label: Maya Python version
+    validations:
+      required: false
 
   - type: textarea
     id: logs
     attributes:
       label: Error Logs
       description: |
-        Ideally, please provide the error logs related to the problem. [Here's how to get error logs](https://www.blendkit.com/report-bug/).
-        Providing error logs enables us to diagnose and address the issue more efficiently.
-        We may be able to resolve the issue without the logs, but in most cases, we will request them.
+        Copy relevant messages from Maya's Script Editor. Review logs for personal
+        information and credentials before posting; GitHub issues are public.
     validations:
       required: false
 

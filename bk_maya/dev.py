@@ -549,9 +549,10 @@ INSTALL_TEXT = """\
 Blendkit for Maya — version {version} ({channel})
 ================================================================
 
-This package is self-contained: it bundles the Python code, all required
-third-party libraries, and the Blendkit client binaries for every platform.
-You do NOT need to pip-install anything or run any setup.
+This package bundles the Python dependencies and Blendkit client binaries.
+You do NOT need to pip-install anything. Install Blender 5.0 or newer
+separately for model and material conversion, and make Maya USD available.
+HDRIs do not require Blender.
 
 After unzipping you have two items:
 
@@ -852,7 +853,7 @@ parser.add_argument(
     type=str,
     default=None,
     help=(
-        "Explicit full version override (e.g. '0.1.2506071430'). When omitted "
+        "Explicit full version override (e.g. '1.0.2506071430'). When omitted "
         "the version is computed from BASE_VERSION + a UTC YYMMDDHHmm stamp."
     ),
 )

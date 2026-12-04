@@ -7,7 +7,9 @@ Blendkit for Maya is made of two main parts:
 - Maya plugin written in Python, which is responsible for the user interface and interaction with Maya. It draws the asset bar / search UI, does the drag-and-drop placement, asset imports (via a headless Blender that converts assets to USD), and communicates with the Client locally. Its Qt UI targets both PySide2 (Maya 2023) and PySide6 (Maya 2024+) through the vendored `qtpy` shim.
 - Client written in Go, which serves as background HTTP server - a bridge between the Blendkit add-on and the Blendkit server. Its purpose is to offload the work from Maya and to provide a performant way to communicate with the Blendkit server. The Go client lives in its own repository, embedded here as the `bk_client` submodule (`bk_client/client`).
 
-Client is compiled and its binaries are bundled into the add-on .zip file, so the user does not need to install anything else than the add-on itself.
+Client binaries and Python dependencies are bundled into the add-on zip.
+Users must separately install Blender 5.0 or newer for model and material
+conversion and make Maya USD available. HDRIs do not require Blender.
 
 ### How it is packaged
 Blendkit for Maya is packaged as a standard Maya **module**: the release zip
@@ -140,7 +142,13 @@ binaries available there automatically. Make sure the bump is merged into
 Releases run through `python bk_maya/dev.py release`, which downloads the
 *signed* `bk_client.zip` from the `bk_client` GitHub releases (or unpacks a
 locally supplied bundle via `--client-build`). CI runs it with `--python both`
-and publishes the `-py39` and `-py311` zips.
+and publishes the `-py39` and `-py311` zips alongside `SHA256SUMS.txt`.
+Each push to `main` publishes an alpha prerelease with GitHub-generated release
+notes based on Git history and merged pull requests. To publish a stable release,
+open **Actions > Release > Run workflow**, select `main`, and run the workflow.
+Pushes to other branches do not publish stable releases. Release-note categories
+are configured in `.github/release.yml`; write meaningful PR titles and labels.
+Both channels generate notes and checksums from the build they publish.
 
 ## Testing
 
@@ -167,7 +175,8 @@ python -m coverage run --source=bk_maya/bk_proxor/src/bk_proxor,bk_maya/core \
         tests.test_locator_state \
         tests.test_prx_format_roundtrip \
         tests.test_global_vars \
-        tests.test_maya_plugin_bootstrap
+        tests.test_maya_plugin_bootstrap \
+        tests.test_issue_reporting
 ```
 
 Go tests for the client live in the `bk_client` submodule and run in that

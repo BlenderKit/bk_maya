@@ -24,7 +24,7 @@ Why this layout:
 from __future__ import annotations
 
 # ── Human-editable knob ───────────────────────────────────────────────────────
-BASE_VERSION = "0.1"
+BASE_VERSION = "1.0"
 """``major.minor``. Bump by hand when cutting a new minor or major line."""
 
 # ── Release channels ──────────────────────────────────────────────────────────
@@ -48,7 +48,7 @@ def _load_build_info() -> dict[str, str] | None:
 
 
 def get_version() -> str:
-    """Full version string, e.g. ``0.1.2506071430-alpha`` (or ``0.1.dev``)."""
+    """Full version string, e.g. ``1.0.2506071430-alpha`` (or ``1.0.dev``)."""
     info = _load_build_info()
     if info and info.get("version"):
         return info["version"]

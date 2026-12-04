@@ -1,5 +1,5 @@
 name: Feature request
-description: Request request, idea, suggestion for improvement...
+description: Request a feature or suggest an improvement
 body:
   - type: markdown
     attributes:
@@ -9,7 +9,7 @@ body:
   - type: textarea
     id: problem
     attributes:
-      label: Is your feature request related to a problem or weakness of addon? Please describe.
+      label: Is your feature request related to a problem or weakness of the plugin? Please describe.
       description: A clear and concise description of what the problem is. Ex. I'm always frustrated when [...]
     validations:
       required: false
@@ -34,6 +34,6 @@ body:
     id: additional-info
     attributes:
       label: Additional information
-      description: Add any other information, context or screenshots about the feature request here. Is it connected to specific OS, addon version, Blender version, etc...
+      description: Add context or screenshots, including your OS, plugin version, and Maya version if relevant.
     validations:
       required: false
