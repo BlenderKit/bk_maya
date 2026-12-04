@@ -35,7 +35,7 @@ try:
 
     PLUGIN_VERSION = _get_version()
 except Exception:  # pragma: no cover - defensive: never block plug-in load
-    PLUGIN_VERSION = "0.1.dev"
+    PLUGIN_VERSION = "1.0.dev"
 
 VENDOR = "Blender Kit s.r.o."
 

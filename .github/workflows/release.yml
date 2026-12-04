@@ -1,17 +1,16 @@
 name: Release
 
 # ─────────────────────────────────────────────────────────────────────────────
-# Produces a ready-to-use, zero-setup zip and publishes it to GitHub Releases.
+# Produces Maya module archives and publishes them to GitHub Releases.
 #
 #   • Every merge / push to `main`   → automatic ALPHA prerelease (versioned)
-#   • Every push to `master`         → STABLE release
-#   • Manual "Run workflow" button   → choose the channel yourself
+#   • Manual "Run workflow" on main  → STABLE release
 #
 # The version is computed by `bk_maya/dev.py` as  major.minor.YYMMDDHHmm
 # (with a `-alpha` suffix on the alpha channel) and is baked into the plugin
 # itself (bk_maya/_build_version.py) so users/admins can see exactly what they
 # have installed. Both channels tag as `v<version>`; alpha tags just carry the
-# `-alpha` suffix (e.g. `v0.1.2607101129-alpha`) and are marked as pre-release.
+# `-alpha` suffix (e.g. `v1.0.2607101129-alpha`) and are marked as pre-release.
 #
 # CLIENT BINARIES:
 #   The Go client lives in its own repo (BlenderKit/bk_client). `dev.py release`
@@ -23,14 +22,8 @@ name: Release
 
 on:
   push:
-    branches: [main, master]
+    branches: [main]
   workflow_dispatch:
-    inputs:
-      channel:
-        description: 'Release channel to build'
-        type: choice
-        options: [alpha, stable]
-        default: stable
 
 permissions:
   contents: write
@@ -43,6 +36,12 @@ jobs:
   release:
     runs-on: ubuntu-latest
     steps:
+      - name: Require main for manual stable releases
+        if: github.event_name == 'workflow_dispatch' && github.ref != 'refs/heads/main'
+        run: |
+          echo "::error::Stable releases must be run from main."
+          exit 1
+
       - uses: actions/checkout@v4
         with:
           # bk_proxor and bk_client are submodules required by the build.
@@ -55,11 +54,9 @@ jobs:
         id: channel
         run: |
           if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            CHANNEL="${{ github.event.inputs.channel }}"
-          elif [ "${{ github.ref }}" = "refs/heads/main" ]; then
-            CHANNEL="alpha"
-          else
             CHANNEL="stable"
+          else
+            CHANNEL="alpha"
           fi
           echo "channel=$CHANNEL" >> "$GITHUB_OUTPUT"
           echo "Selected channel: $CHANNEL"
@@ -91,16 +88,18 @@ jobs:
           PY39="out/blendkit-maya-${{ steps.version.outputs.version }}-py39.zip"
           PY311="out/blendkit-maya-${{ steps.version.outputs.version }}-py311.zip"
           ls -l "$PY39" "$PY311"
+          (cd out && sha256sum "$(basename "$PY39")" "$(basename "$PY311")" > SHA256SUMS.txt)
           {
             echo "files<<EOF"
             echo "$PY39"
             echo "$PY311"
+            echo "out/SHA256SUMS.txt"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
       # ── ALPHA: a versioned pre-release, tagged like stable but with -alpha ──
       # The built version already carries the `-alpha` suffix (e.g.
-      # 0.1.2607101129-alpha), so the tag is `v<version>` just like stable.
+      # 1.0.2607101129-alpha), so the tag is `v<version>` just like stable.
       - name: Publish alpha prerelease
         if: steps.channel.outputs.channel == 'alpha'
         uses: softprops/action-gh-release@v2
@@ -108,6 +107,9 @@ jobs:
           tag_name: "v${{ steps.version.outputs.version }}"
           name: "Blendkit-maya ${{ steps.version.outputs.version }}"
           prerelease: true
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
           body: |
             Automated **alpha** build from `main`.
 
@@ -115,11 +117,12 @@ jobs:
             - Commit: ${{ github.sha }}
 
             **Install:** download the zip for your Maya version, unzip it into a
-            Maya `modules` directory, then restart Maya. No extra packages or
-            setup required.
+            Maya `modules` directory, then restart Maya. Blender 5.0+ and Maya
+            USD are required separately for model and material conversion.
 
             - `…-py39.zip` → Maya 2023 (Python 3.9)
             - `…-py311.zip` → Maya 2024–2027 (Python 3.11)
+            - `SHA256SUMS.txt` → archive checksums
           files: ${{ steps.artifact.outputs.files }}
 
       # ── STABLE: a normal, versioned release ───────────────────────────────
@@ -130,15 +133,19 @@ jobs:
           tag_name: "v${{ steps.version.outputs.version }}"
           name: "Blendkit-maya ${{ steps.version.outputs.version }}"
           prerelease: false
+          target_commitish: ${{ github.sha }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
           body: |
             Blendkit-maya **${{ steps.version.outputs.version }}**.
 
             - Commit: ${{ github.sha }}
 
             **Install:** download the zip for your Maya version, unzip it into a
-            Maya `modules` directory, then restart Maya. No extra packages or
-            setup required.
+            Maya `modules` directory, then restart Maya. Blender 5.0+ and Maya
+            USD are required separately for model and material conversion.
 
             - `…-py39.zip` → Maya 2023 (Python 3.9)
             - `…-py311.zip` → Maya 2024–2027 (Python 3.11)
+            - `SHA256SUMS.txt` → archive checksums
           files: ${{ steps.artifact.outputs.files }}
