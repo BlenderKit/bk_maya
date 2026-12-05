@@ -25,6 +25,8 @@ import string
 import sys
 import threading
 import time
+import urllib.parse
+import uuid
 import webbrowser
 from collections.abc import Callable
 from typing import Any
@@ -85,6 +87,65 @@ def _migrate_legacy_file() -> dict[str, Any]:
 _tokens: dict[str, Any] = {}
 _tokens_lock = threading.Lock()
 
+# Seconds between checks of the Blender add-on's login while logged out here.
+_BLENDER_CHECK_INTERVAL = 30.0
+_blender_checked_at = -_BLENDER_CHECK_INTERVAL
+# Access token this session logged out of; never re-imported from Blender.
+_logged_out_token = ""
+
+
+def blender_preferences_path(global_dir: str = "") -> str:
+    """The Blender add-on's persistent preferences file, which holds its login."""
+    root = global_dir or os.path.join(os.path.expanduser("~"), "blenderkit_data")
+    return os.path.join(root, "config", "preferences.json")
+
+
+def load_blender_tokens(path: str = "", now: float | None = None) -> dict[str, Any]:
+    """Return a login stored by the Blender add-on as a token dict, or ``{}``.
+
+    Args:
+        path: Preferences file; defaults to :func:`blender_preferences_path`.
+        now: Current time (seconds since the epoch), for tests.
+
+    Returns:
+        ``access_token``, ``refresh_token`` and ``expires_at``, or an empty dict
+        when there is no usable login (missing, malformed or expired without a
+        refresh token).
+    """
+    path = path or blender_preferences_path()
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    access = data.get("api_key")
+    refresh = data.get("api_key_refresh") or ""
+    timeout = data.get("api_key_timeout") or 0
+    if not access or not isinstance(access, str) or not isinstance(refresh, str):
+        return {}
+    if not isinstance(timeout, (int, float)):
+        return {}
+    now = time.time() if now is None else now
+    if timeout and timeout < now and not refresh:
+        return {}
+    return {"access_token": access, "refresh_token": refresh, "expires_at": float(timeout)}
+
+
+def _import_blender_login() -> dict[str, Any]:
+    """Adopt the Blender add-on's login while none is stored here (throttled)."""
+    global _blender_checked_at
+    now = time.monotonic()
+    if now - _blender_checked_at < _BLENDER_CHECK_INTERVAL:
+        return {}
+    _blender_checked_at = now
+    tokens = load_blender_tokens()
+    if not tokens or tokens["access_token"] == _logged_out_token:
+        return {}
+    log.info("Using the Blendkit login stored by the Blender add-on.")
+    return tokens
+
 
 def _load_tokens() -> dict[str, Any]:
     global _tokens
@@ -101,6 +162,9 @@ def _load_tokens() -> dict[str, Any]:
         else:
             # First run after upgrade: pull any tokens from the old file.
             _tokens = _migrate_legacy_file()
+        if not _tokens:
+            # Not logged in here: share a login made in the Blender add-on.
+            _tokens = _import_blender_login()
         return dict(_tokens)
 
 
@@ -126,6 +190,34 @@ def _clear_tokens() -> None:
 # -------------------------------------------------------------------------
 # PKCE
 # -------------------------------------------------------------------------
+
+
+def system_id(global_dir: str = "") -> str:
+    """Machine id the Client persisted, as the Blender add-on reports it."""
+    root = global_dir or os.path.join(os.path.expanduser("~"), "blenderkit_data")
+    for path in (os.path.join(root, "client", "system_id"), os.path.join(root, "system_id")):
+        try:
+            with open(path, encoding="utf-8") as fh:
+                value = fh.read().strip()
+        except OSError:
+            continue
+        if value.isdigit():
+            return value
+    return str(uuid.getnode())
+
+
+def authorize_url(server: str, port: str, state: str, challenge: str, machine_id: str, *, signup: bool = False) -> str:
+    """Browser URL starting the OAuth2 PKCE login (or sign-up) flow."""
+    redirect = f"http://localhost:{port}/consumer/exchange/"
+    path = (
+        f"/o/authorize?client_id={client_lib.OAUTH_CLIENT_ID}&response_type=code&state={state}"
+        f"&redirect_uri={redirect}&code_challenge={challenge}"
+        f"&code_challenge_method=S256&system_id={machine_id}"
+    )
+    server = server.rstrip("/")
+    if signup:
+        return f"{server}/accounts/register/?next={urllib.parse.quote(path)}"
+    return server + path
 
 
 def _generate_pkce_pair() -> tuple[str, str]:
@@ -277,6 +369,27 @@ def _on_profile_task(result: dict[str, Any], status: str, message: str) -> None:
 
 
 client_lib.set_profile_callback(_on_profile_task)
+
+
+def _on_logout_task(task: dict[str, Any]) -> None:
+    """Another app sharing the Client (e.g. Blender) logged out: follow it."""
+    if task.get("status") not in ("finished", "error") or not is_logged_in():
+        return
+    global _logged_out_token
+    _logged_out_token = _load_tokens().get("access_token", "")
+    _clear_tokens()
+    _invalidate_user_id()
+    try:
+        from . import bookmarks
+
+        bookmarks.clear()
+    except Exception:
+        log.debug("Could not clear bookmarks on shared logout", exc_info=True)
+    log.info("Logged out of Blendkit by another application sharing the Client.")
+    _notify_login_listeners()
+
+
+client_lib.add_task_listener("oauth2/logout", _on_logout_task)
 
 
 # -------------------------------------------------------------------------
@@ -435,9 +548,10 @@ def _request_refresh(refresh: str, old_api_key: str) -> None:
         log.warning("Token refresh request failed: %s", exc)
 
 
-def login(timeout: float = 180.0) -> bool:
+def login(timeout: float = 180.0, *, signup: bool = False) -> bool:
     """Open the browser OAuth flow. Blocks until the client reports a login
-    task or *timeout* elapses. Returns True on success.
+    task or *timeout* elapses. Returns True on success. With *signup* the
+    browser opens Blendkit's registration page first.
     """
     global _login_error, _last_auth_error
     _last_auth_error = ""
@@ -457,16 +571,10 @@ def login(timeout: float = 180.0) -> bool:
         log.error("Failed to send PKCE verifier to client: %s", exc)
         return False
 
-    redirect_uri = f"http://localhost:{port}/consumer/exchange/"
-    auth_url = (
-        f"{global_vars.SERVER}/o/authorize"
-        f"?client_id={client_lib.OAUTH_CLIENT_ID}"
-        f"&response_type=code"
-        f"&state={state}"
-        f"&redirect_uri={redirect_uri}"
-        f"&code_challenge={challenge}"
-        f"&code_challenge_method=S256"
-    )
+    from . import prefs as _prefs_mod
+
+    machine_id = system_id(_prefs_mod.prefs.global_dir_resolved())
+    auth_url = authorize_url(global_vars.SERVER, port, state, challenge, machine_id, signup=signup)
 
     _login_event.clear()
     _login_error = ""
@@ -486,9 +594,11 @@ def logout() -> None:
     """Revoke tokens on the server and clear local storage."""
     global _last_auth_error, _refresh_inflight, _refresh_started_at
     global _refresh_retry_after, _refresh_retry_count
+    global _logged_out_token
     tokens = _load_tokens()
     refresh = tokens.get("refresh_token", "")
     access = tokens.get("access_token", "")
+    _logged_out_token = access
     if refresh:
         try:
             client_lib.ensure_running()

@@ -84,6 +84,11 @@ SOFTWARE_NAME = "Maya"
 OAUTH_CLIENT_ID = "IdFRwa3SGA8eMpzhRVFMg5Ts8sPK93xBjif93x0F"
 """OAuth client id baked into the Go client; reused here for URL building."""
 
+ACTIVE_POLL_MS = 200
+IDLE_POLL_MS = 1000
+IDLE_AFTER_POLLS = 25
+"""The GUI-thread poller slows to IDLE_POLL_MS after this many empty polls."""
+
 POLL_CONNECT_TIMEOUT = 0.20
 POLL_READ_TIMEOUT = 0.50
 REQUEST_TIMEOUT = 5.0
@@ -444,6 +449,22 @@ def get_app_id() -> int:
 
 # ── HTTP helpers ─────────────────────────────────────────────────────────────
 
+# Set by every request that will produce report tasks; the poller then polls
+# at full speed again (see ``poll_interval_ms``).
+_activity = False
+
+
+def consume_activity() -> bool:
+    """Return whether a request was sent since the last call, and reset it."""
+    global _activity
+    active, _activity = _activity, False
+    return active
+
+
+def poll_interval_ms(idle_polls: int) -> int:
+    """Report poll interval after *idle_polls* consecutive polls without tasks."""
+    return IDLE_POLL_MS if idle_polls >= IDLE_AFTER_POLLS else ACTIVE_POLL_MS
+
 
 def _http_request(
     method: str,
@@ -460,6 +481,9 @@ def _http_request(
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
 
+    if method == "POST":
+        global _activity
+        _activity = True
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
     # urllib doesn't separate connect/read timeouts; use the larger of the two.
     with urllib.request.urlopen(req, timeout=max(connect_timeout, read_timeout)) as resp:
@@ -514,31 +538,8 @@ def _spawn(port: str) -> subprocess.Popen:
     if sys.platform == "win32":
         creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 
-    p = _prefs_mod.prefs
-    ssl_context = "DISABLED" if not getattr(p, "ssl_verification", True) else ""
-
     log_file = open(_log_path(), "ab")  # noqa: SIM115
-    args = [
-        binary,
-        "--port",
-        port,
-        "--server",
-        global_vars.SERVER,
-        "--proxy_which",
-        getattr(p, "proxy_which", "") or "",
-        "--proxy_address",
-        getattr(p, "proxy_address", "") or "",
-        "--trusted_ca_certs",
-        "",
-        "--ssl_context",
-        ssl_context,
-        "--version",
-        f"{ADDON_VERSION}.{ADDON_BUILD}",
-        "--software",
-        SOFTWARE_NAME,
-        "--pid",
-        str(_app_id),
-    ]
+    args = launch_arguments(binary, port, _prefs_mod.prefs)
     log.info("Spawning Blendkit client: %s", " ".join(args))
     proc = subprocess.Popen(
         args,
@@ -549,6 +550,50 @@ def _spawn(port: str) -> subprocess.Popen:
     )
     log.info("Blendkit client PID %s on port %s", proc.pid, port)
     return proc
+
+
+PROXY_CHOICES = ("SYSTEM", "ENVIRONMENT", "NONE", "CUSTOM")
+
+
+def launch_arguments(binary: str, port: str, p: Any) -> list[str]:
+    """Return the Client command line, with the same options the Blender add-on passes.
+
+    Args:
+        binary: Path of the Client executable.
+        port: Port the Client listens on.
+        p: Preferences object (``prefs.prefs``).
+
+    Returns:
+        The argument list for :class:`subprocess.Popen`.
+    """
+    proxy = str(getattr(p, "proxy_which", "") or "SYSTEM").upper()
+    if proxy not in PROXY_CHOICES:
+        proxy = "SYSTEM"
+    global_dir = ""
+    try:
+        global_dir = p.global_dir_resolved()
+    except Exception:
+        global_dir = str(getattr(p, "global_dir", "") or "")
+    args = [binary, "--port", port, "--server", global_vars.SERVER]
+    if global_dir:
+        args += ["--global_dir", global_dir]
+    args += [
+        "--proxy_which",
+        proxy,
+        "--proxy_address",
+        str(getattr(p, "proxy_address", "") or "") if proxy == "CUSTOM" else "",
+        "--trusted_ca_certs",
+        str(getattr(p, "trusted_ca_certs", "") or ""),
+        "--ssl_context",
+        "ENABLED" if getattr(p, "ssl_verification", True) else "DISABLED",
+        "--version",
+        f"{ADDON_VERSION}.{ADDON_BUILD}",
+        "--software",
+        SOFTWARE_NAME,
+        "--pid",
+        str(_app_id),
+    ]
+    return args
 
 
 def ensure_running(timeout: float = 8.0) -> str:
@@ -665,7 +710,28 @@ def shutdown() -> None:
             _process = None
 
 
+def unsubscribe() -> None:
+    """Tell the Client this Maya session is going away (best effort).
+
+    A Client shared with Blender or another Maya keeps running; it only drops
+    this app's tasks and stops broadcasting to it.
+    """
+    if not _have_client:
+        return
+    try:
+        _http_request(
+            "POST",
+            f"{get_base_url()}/addons/unsubscribe",
+            body=_minimal_report_data(),
+            connect_timeout=POLL_CONNECT_TIMEOUT,
+            read_timeout=1.0,
+        )
+    except Exception as exc:
+        log.debug("Client unsubscribe failed: %s", exc)
+
+
 def _atexit_shutdown() -> None:
+    unsubscribe()
     if _process is None:
         return
     try:
@@ -680,6 +746,22 @@ atexit.register(_atexit_shutdown)
 # ── Request payload helpers ──────────────────────────────────────────────────
 
 
+_software_version_cache: str | None = None
+
+
+def software_version() -> str:
+    """Maya's version string (e.g. ``2027``), or ``""`` outside Maya."""
+    global _software_version_cache
+    if _software_version_cache is None:
+        try:
+            import maya.cmds as cmds
+
+            _software_version_cache = str(cmds.about(version=True) or "")
+        except Exception:
+            return ""
+    return _software_version_cache
+
+
 def _minimal_report_data(api_key: str = "") -> dict[str, Any]:
     """Smallest payload accepted by ``/report`` — also used as a ping."""
     return {
@@ -687,6 +769,8 @@ def _minimal_report_data(api_key: str = "") -> dict[str, Any]:
         "api_key": api_key,
         "addon_version": ADDON_VERSION,
         "platform_version": platform.platform(),
+        "software": SOFTWARE_NAME,
+        "software_version": software_version(),
         "project_name": "",
     }
 
@@ -781,6 +865,59 @@ def get_bookmarks(api_key: str = "") -> None:
     """
     body = _minimal_report_data(api_key=api_key)
     _http_request("GET", f"{get_base_url()}/ratings/get_bookmarks", body=body)
+
+
+def post(path: str, body: dict[str, Any] | None = None, api_key: str = "") -> None:
+    """Send a request whose result, if any, arrives later as a ``/report`` task.
+
+    Args:
+        path: Client endpoint, e.g. ``/ratings/get_rating``.
+        body: Fields added to the standard report data.
+        api_key: Access token of the logged-in user.
+    """
+    payload = _minimal_report_data(api_key=api_key)
+    payload.update(body or {})
+    _http_request("POST", f"{get_base_url()}{path}", body=payload)
+
+
+def get_rating(asset_id: str, api_key: str = "") -> None:
+    """Fetch the user's own ratings of an asset version (``ratings/get_rating`` task)."""
+    post("/ratings/get_rating", {"asset_id": asset_id}, api_key)
+
+
+def get_not_used_reasons(api_key: str = "") -> None:
+    """Fetch the "I didn't use this" reasons (``ratings/get_not_used_reasons`` task)."""
+    post("/ratings/get_not_used_reasons", {}, api_key)
+
+
+def send_didnt_use(
+    asset_id: str, reason_id: int | None = None, *, replace_rating: bool = False, api_key: str = ""
+) -> None:
+    """Report that the user did not use an asset version, optionally with a reason."""
+    post(
+        "/ratings/send_didnt_use",
+        {"asset_id": asset_id, "didnt_use": True, "reason_id": reason_id, "replace_rating": replace_rating},
+        api_key,
+    )
+
+
+def get_comments(asset_base_id: str, api_key: str = "") -> None:
+    """Fetch an asset's comments (``comments/get_comments`` task), keyed by assetBaseId."""
+    post("/comments/get_comments", {"asset_id": asset_base_id}, api_key)
+
+
+def create_comment(asset_base_id: str, text: str, reply_to_id: int = 0, api_key: str = "") -> None:
+    """Post a comment on an asset (``comments/create_comment`` task)."""
+    post(
+        "/comments/create_comment",
+        {"asset_id": asset_base_id, "comment_text": text, "reply_to_id": int(reply_to_id), "is_validation": False},
+        api_key,
+    )
+
+
+def report_usages(report: dict[str, Any], api_key: str = "") -> None:
+    """Forward a scene usage report to the server, in the Blender add-on's format."""
+    post("/report_usages", {"report": report}, api_key)
 
 
 # ── Search ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -1150,6 +1287,31 @@ def set_profile_callback(cb: ProfileCallback | None) -> None:
         _profile_cb = cb
 
 
+TaskListener = Callable[[dict[str, Any]], None]
+_task_listeners: dict[str, list[TaskListener]] = {}
+
+
+def add_task_listener(task_type: str, cb: TaskListener) -> None:
+    """Call *cb(task)* for every reported task of *task_type* (GUI thread)."""
+    listeners = _task_listeners.setdefault(task_type, [])
+    if cb not in listeners:
+        listeners.append(cb)
+
+
+def remove_task_listener(task_type: str, cb: TaskListener) -> None:
+    listeners = _task_listeners.get(task_type) or []
+    if cb in listeners:
+        listeners.remove(cb)
+
+
+def _notify_task_listeners(task: dict[str, Any]) -> None:
+    for cb in list(_task_listeners.get(task.get("task_type", ""), ())):
+        try:
+            cb(task)
+        except Exception:
+            log.exception("Task listener for %s raised", task.get("task_type"))
+
+
 def dispatch_tasks(tasks: list[dict[str, Any]]) -> None:
     """Route completed tasks to the appropriate registered callback.
 
@@ -1158,6 +1320,7 @@ def dispatch_tasks(tasks: list[dict[str, Any]]) -> None:
     for task in tasks:
         ttype = task.get("task_type", "")
         status = task.get("status", "")
+        _notify_task_listeners(task)
 
         if ttype == "search":
             if status not in ("finished", "error"):

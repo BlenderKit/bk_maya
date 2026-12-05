@@ -156,6 +156,12 @@ class _Prefs:
     search_geometry_nodes: bool = False
     """Show only assets using geometry nodes."""
 
+    search_category: str = ""
+    """Blendkit category slug narrowing searches (empty = whole asset type)."""
+
+    clipboard_scan: bool = True
+    """Search for an ``asset_base_id:`` text copied on blendkit.com."""
+
     # ── Networking ─────────────────────────────────────────────────────────
     proxy_which: str = "SYSTEM"
     """Proxy mode: SYSTEM | ENVIRONMENT | NONE | CUSTOM."""
@@ -165,6 +171,9 @@ class _Prefs:
 
     ssl_verification: bool = True
     """Verify SSL certificates on outgoing requests."""
+
+    trusted_ca_certs: str = ""
+    """Path to an extra CA certificate bundle passed to the Client."""
 
     # ── Internal ───────────────────────────────────────────────────────────
     _path: str = dataclasses.field(default="", init=False, repr=False, compare=False)

@@ -9,7 +9,8 @@ General     thumbnail size, show on start, tips
 Files       global download directory, max import resolution
 Search      texture resolution filter, free-only toggle
 Networking  proxy mode + address, SSL verification
-Account     login status, API key, log-in / log-out button
+Account     login status, API key, log-in / sign-up / log-out buttons
+Support     environment info, Client log, bug report, update check
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from qtpy.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QSlider,
     QSpinBox,
@@ -381,6 +383,11 @@ class _SearchTab(QWidget):
         self._free_only.setChecked(prefs.search_free_only)
         layout.addWidget(self._free_only)
 
+        self._clipboard = QCheckBox("Search for asset IDs copied on blendkit.com")
+        self._clipboard.setToolTip("Copying text starting with 'asset_base_id:' searches for that asset.")
+        self._clipboard.setChecked(prefs.clipboard_scan)
+        layout.addWidget(self._clipboard)
+
         # ── Texture resolution filter ─────────────────────────────────────
         layout.addWidget(_section("Texture Resolution Filter"))
         layout.addWidget(_hr())
@@ -420,6 +427,7 @@ class _SearchTab(QWidget):
 
     def apply(self) -> None:
         prefs.search_free_only = self._free_only.isChecked()
+        prefs.clipboard_scan = self._clipboard.isChecked()
         prefs.search_texture_resolution = self._tex_filter.isChecked()
         prefs.search_texture_resolution_min = self._tex_min.value()
         prefs.search_texture_resolution_max = self._tex_max.value()
@@ -468,6 +476,13 @@ class _NetworkingTab(QWidget):
         self._ssl.setChecked(prefs.ssl_verification)
         layout.addWidget(self._ssl)
 
+        ca_form = QFormLayout()
+        self._ca_certs = QLineEdit(prefs.trusted_ca_certs)
+        self._ca_certs.setPlaceholderText("Optional path to a CA bundle (.pem)")
+        ca_form.addRow("Trusted CA certificates:", self._ca_certs)
+        layout.addLayout(ca_form)
+        layout.addWidget(_note("Network changes apply when the Blendkit Client next starts."))
+
         layout.addStretch()
 
     def _on_proxy_changed(self, idx: int) -> None:
@@ -478,6 +493,7 @@ class _NetworkingTab(QWidget):
         prefs.proxy_which = self._proxy_combo.currentData()
         prefs.proxy_address = self._proxy_addr.text().strip()
         prefs.ssl_verification = self._ssl.isChecked()
+        prefs.trusted_ca_certs = self._ca_certs.text().strip()
 
 
 # endregion: Networking
@@ -539,6 +555,11 @@ class _AccountTab(QWidget):
         self._login_btn.clicked.connect(self._do_login)
         btn_row.addWidget(self._login_btn)
 
+        self._signup_btn = QPushButton("Sign Up…")
+        self._signup_btn.setToolTip("Create a Blendkit account in the browser, then log in")
+        self._signup_btn.clicked.connect(lambda: self._do_login(signup=True))
+        btn_row.addWidget(self._signup_btn)
+
         self._logout_btn = QPushButton("Log Out")
         self._logout_btn.clicked.connect(self._do_logout)
         btn_row.addWidget(self._logout_btn)
@@ -565,14 +586,16 @@ class _AccountTab(QWidget):
             )
             self._key_lbl.setText("—")
         self._login_btn.setEnabled(not logged_in)
+        self._signup_btn.setEnabled(not logged_in)
         self._logout_btn.setEnabled(logged_in)
 
-    def _do_login(self) -> None:
+    def _do_login(self, signup: bool = False) -> None:
         self._login_btn.setEnabled(False)
+        self._signup_btn.setEnabled(False)
         self._login_btn.setText("Waiting for browser…")
 
         def _run():
-            ok = auth.login()
+            ok = auth.login(signup=signup)
             self._bridge.login_done.emit(ok)
 
         threading.Thread(target=_run, daemon=True).start()
@@ -602,6 +625,71 @@ class _AccountTab(QWidget):
 
 # endregion: Account
 
+# region: Support
+
+
+class _SupportTab(QWidget):
+    def __init__(self, parent: QWidget | None = None) -> None:
+        super().__init__(parent)
+        from ..core import client_lib, issue_reporting
+
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(12, 12, 12, 12)
+        layout.setSpacing(6)
+        layout.addWidget(_section("Environment"))
+        layout.addWidget(_hr())
+        try:
+            import maya.cmds as cmds
+
+            maya_version = str(cmds.about(version=True))
+        except Exception:
+            maya_version = ""
+        try:
+            client_version = client_lib._client_version()
+        except Exception:
+            client_version = ""
+        self._log_path = client_lib._log_path()
+        info = QPlainTextEdit(issue_reporting.environment_info(maya_version, client_version, self._log_path))
+        info.setReadOnly(True)
+        info.setMaximumHeight(110)
+        layout.addWidget(info)
+
+        row = QHBoxLayout()
+        log_btn = QPushButton("Open Client Log")
+        log_btn.clicked.connect(self._open_log)
+        row.addWidget(log_btn)
+        bug_btn = QPushButton("Report a Bug…")
+        bug_btn.clicked.connect(issue_reporting.open_bug_report)
+        row.addWidget(bug_btn)
+        update_btn = QPushButton("Check for Updates…")
+        update_btn.clicked.connect(self._check_updates)
+        row.addWidget(update_btn)
+        row.addStretch()
+        layout.addLayout(row)
+        layout.addWidget(_note("Plugin messages also appear in Maya's Script Editor."))
+        layout.addStretch()
+
+    def _open_log(self) -> None:
+        from qtpy.QtCore import QUrl
+        from qtpy.QtGui import QDesktopServices
+
+        if os.path.isfile(self._log_path):
+            QDesktopServices.openUrl(QUrl.fromLocalFile(self._log_path))
+        else:
+            log.warning("The Blendkit Client log does not exist yet: %s", self._log_path)
+
+    @staticmethod
+    def _check_updates() -> None:
+        from ..plugins import maya_plugin
+
+        maya_plugin.check_for_updates_interactive()
+
+    def apply(self) -> None:
+        """Nothing to save."""
+
+
+# endregion: Support
+
 # region: Main dialog
 
 _dialog_instance: SettingsDialog | None = None
@@ -626,12 +714,14 @@ class SettingsDialog(QDialog):
         self._tab_search = _SearchTab()
         self._tab_network = _NetworkingTab()
         self._tab_account = _AccountTab()
+        self._tab_support = _SupportTab()
 
         self._tabs.addTab(self._tab_general, "General")
         self._tabs.addTab(self._tab_files, "Files")
         self._tabs.addTab(self._tab_search, "Search")
         self._tabs.addTab(self._tab_network, "Networking")
         self._tabs.addTab(self._tab_account, "Account")
+        self._tabs.addTab(self._tab_support, "Support")
         root.addWidget(self._tabs)
 
         # Standard OK / Apply / Cancel buttons

@@ -27,6 +27,40 @@ import urllib.parse
 import urllib.request
 import uuid
 
+EXPORT_FORMAT_VERSION = 2
+"""Oldest bk_client ``export_usd`` layout accepted from the cache.
+
+The recipe writes ``<stem>.export.json`` next to each export. A cached export
+with no stamp or an older one predates fixes such as keeping every material
+of a rigged mesh, so it is deleted and exported again.
+"""
+
+
+def export_is_current(usd_path: str) -> bool:
+    """``True`` when the export stamp next to *usd_path* is recent enough."""
+    stamp = os.path.splitext(usd_path)[0] + ".export.json"
+    try:
+        with open(stamp, encoding="utf-8") as fh:
+            version = json.load(fh).get("export_format_version", 0)
+    except (OSError, ValueError, AttributeError):
+        return False
+    return isinstance(version, int) and version >= EXPORT_FORMAT_VERSION
+
+
+def discard_stale_export(out_usd: str) -> bool:
+    """Delete a cached export made by an older recipe; ``True`` when one was removed."""
+    stem = os.path.splitext(out_usd)[0]
+    outputs = [out_usd, stem + ".usda"]
+    if not any(os.path.isfile(p) for p in outputs) or export_is_current(out_usd):
+        return False
+    for path in [*outputs, stem + ".export.json"]:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+    return True
+
+
 # ---------------------------------------------------------------------------
 # Stdout protocol helpers
 # ---------------------------------------------------------------------------
@@ -526,6 +560,8 @@ def main() -> int:
         # Prefer the MaterialX wrapper (.usda) written by the recipe; fall back
         # to the plain .usd crate (older exports / MaterialX unavailable).
         out_usda = os.path.splitext(out_usd)[0] + ".usda"
+        if discard_stale_export(out_usd):
+            log_line(f"discarded USD exported by an older recipe: {out_usd}")
         cached = ""
         if os.path.isfile(out_usda) and os.path.getsize(out_usda) > 0:
             cached = out_usda

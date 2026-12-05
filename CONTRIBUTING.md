@@ -153,8 +153,10 @@ Both channels generate notes and checksums from the build they publish.
 ## Testing
 
 The Maya port ships pure-Python unit tests under `tests/`. They cover the
-PRX coordinate converters, locator state registries, PRX round-tripping and
-global var handling, and have no dependency on Maya or Qt.
+PRX coordinate converters, locator state registries, PRX round-tripping,
+global var handling and the Blender-parity helpers (Client launch options,
+shared login, categories, feedback, usage reports), and have no dependency on
+Maya or Qt.
 
 The `bk_proxor` submodule is required by some tests, so first ensure it is
 initialised:
@@ -176,7 +178,8 @@ python -m coverage run --source=bk_maya/bk_proxor/src/bk_proxor,bk_maya/core \
         tests.test_prx_format_roundtrip \
         tests.test_global_vars \
         tests.test_maya_plugin_bootstrap \
-        tests.test_issue_reporting
+        tests.test_issue_reporting \
+        tests.test_blender_parity
 ```
 
 Go tests for the client live in the `bk_client` submodule and run in that

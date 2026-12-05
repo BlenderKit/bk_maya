@@ -51,3 +51,27 @@ def open_bug_report() -> None:
 def open_feature_request() -> None:
     """Open a feature request for the user to complete and submit."""
     _open_url(feature_request_url())
+
+
+def environment_info(maya_version: str, client_version: str = "", client_log: str = "") -> str:
+    """Plain-text environment summary for the Support tab and bug reports.
+
+    Args:
+        maya_version: Version reported by Maya.
+        client_version: Bundled Blendkit Client version.
+        client_log: Path of the Client log file.
+
+    Returns:
+        One ``Name: value`` line per item; no credentials or personal data.
+    """
+    lines = [
+        f"Blendkit for Maya: {_version.get_version()}",
+        f"Maya: {maya_version or 'unknown'}",
+        f"Python: {platform.python_version()}",
+        f"Operating system: {platform.system()} {platform.release()} ({platform.machine()})",
+    ]
+    if client_version:
+        lines.append(f"Blendkit Client: {client_version}")
+    if client_log:
+        lines.append(f"Client log: {client_log}")
+    return "\n".join(lines)

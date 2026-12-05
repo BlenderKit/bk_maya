@@ -30,6 +30,7 @@ import maya.cmds as cmds
 from qtpy.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
 from qtpy.QtGui import QColor, QCursor, QPixmap
 from qtpy.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
@@ -37,9 +38,11 @@ from qtpy.QtWidgets import (
     QFormLayout,
     QFrame,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QLayout,
     QLineEdit,
+    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
@@ -51,6 +54,8 @@ from qtpy.QtWidgets import (
 
 from ..core import auth, client_lib
 from ..core import bookmarks as bk_bookmarks
+from ..core import categories as bk_categories
+from ..core import feedback as bk_feedback
 from ..core import icons as bk_icons
 from ..core import search as bk_search
 from ..core.prefs import prefs
@@ -158,10 +163,11 @@ class _SmoothScrollArea(QScrollArea):
 
 
 class _ReportPoller(QObject):
-    INTERVAL_MS = 200
+    INTERVAL_MS = client_lib.ACTIVE_POLL_MS
 
     def __init__(self, parent: QObject | None = None) -> None:
         super().__init__(parent)
+        self._idle_polls = 0
         self._timer = QTimer(self)
         self._timer.setInterval(self.INTERVAL_MS)
         self._timer.timeout.connect(self._tick)
@@ -186,6 +192,12 @@ class _ReportPoller(QObject):
             return
         if tasks:
             client_lib.dispatch_tasks(tasks)
+        # Poll slower while nothing happens; any request or task speeds it up.
+        busy = bool(tasks) or client_lib.consume_activity()
+        self._idle_polls = 0 if busy else self._idle_polls + 1
+        interval = client_lib.poll_interval_ms(self._idle_polls)
+        if self._timer.interval() != interval:
+            self._timer.setInterval(interval)
 
 
 _poller: _ReportPoller | None = None
@@ -328,7 +340,10 @@ class AssetDetailDialog(QDialog):
             root.addWidget(tag_lbl)
 
         # ── Your rating (click stars to rate) ───────────────────────────────
-        if asset_id and auth.is_logged_in():
+        self._version_id = str(asset.get("id") or "")
+        self._base_id = str(asset.get("assetBaseId") or "")
+        logged_in = auth.is_logged_in()
+        if asset_id and logged_in:
             self._rate_status = QLabel("")
             self._rate_status.setStyleSheet("color: #888; font-size: 11px;")
             rate_row = QHBoxLayout()
@@ -344,6 +359,61 @@ class AssetDetailDialog(QDialog):
                 rate_row.addWidget(star)
             rate_row.addWidget(self._rate_status, 1)
             root.addLayout(rate_row)
+
+            # Complexity ("working hours") is rated for models, as in Blender.
+            if (asset.get("assetType") or "") == "model":
+                wh_row = QHBoxLayout()
+                wh_row.addWidget(QLabel("<b>Complexity:</b>"))
+                self._wh_combo = QComboBox()
+                self._wh_combo.addItem("Not rated", None)
+                for hours in bk_feedback.WORKING_HOURS_CHOICES:
+                    self._wh_combo.addItem(f"{hours:g} h", float(hours))
+                self._wh_combo.setToolTip("How many hours of work this asset would take to make")
+                self._wh_combo.activated.connect(self._submit_complexity)
+                wh_row.addWidget(self._wh_combo)
+                wh_row.addStretch()
+                root.addLayout(wh_row)
+
+            didnt_use = QPushButton("I didn't use this…")
+            didnt_use.setToolTip("Tell Blendkit you downloaded this asset but did not use it")
+            didnt_use.clicked.connect(self._send_didnt_use)
+            feedback_row = QHBoxLayout()
+            feedback_row.addWidget(didnt_use)
+            feedback_row.addStretch()
+            root.addLayout(feedback_row)
+
+        # ── Comments ────────────────────────────────────────────────────────
+        if self._base_id:
+            root.addWidget(QLabel("<b>Comments</b>"))
+            self._comments_view = QPlainTextEdit()
+            self._comments_view.setReadOnly(True)
+            self._comments_view.setPlaceholderText("Loading comments…")
+            self._comments_view.setMaximumHeight(140)
+            root.addWidget(self._comments_view)
+            if logged_in:
+                post_row = QHBoxLayout()
+                self._comment_input = QLineEdit()
+                self._comment_input.setPlaceholderText("Write a comment…")
+                self._comment_input.returnPressed.connect(self._post_comment)
+                post_row.addWidget(self._comment_input, 1)
+                post_btn = QPushButton("Post")
+                post_btn.clicked.connect(self._post_comment)
+                post_row.addWidget(post_btn)
+                root.addLayout(post_row)
+
+        bk_feedback.add_listener(self._on_feedback)
+        self.finished.connect(lambda _result: bk_feedback.remove_listener(self._on_feedback))
+        self.destroyed.connect(lambda *_: bk_feedback.remove_listener(self._on_feedback))
+        try:
+            if self._version_id and logged_in:
+                self._apply_my_ratings()
+                bk_feedback.request_rating(self._version_id)
+            if self._base_id:
+                bk_feedback.request_comments(self._base_id)
+            if logged_in:
+                bk_feedback.request_not_used_reasons()
+        except Exception as exc:
+            log.debug("Could not request asset feedback: %s", exc)
 
         # ── Action buttons ─────────────────────────────────────────────────
         btn_row = QHBoxLayout()
@@ -379,32 +449,84 @@ class AssetDetailDialog(QDialog):
             lbl.setText("★" if idx <= score else "☆")
         self._rate_status.setText("Submitting…")
 
-        api_key = auth.get_api_key() or ""
+        try:
+            bk_feedback.send_rating(asset_id, "quality", float(score))
+            self._rate_status.setText(f"Rated {score}/10")
+        except Exception as exc:
+            log.warning("Rating submission failed: %s", exc)
+            self._rate_status.setText(f"Failed: {exc}")
+            for lbl in getattr(self, "_star_labels", []):
+                lbl.setText("☆")
 
-        def _worker() -> None:
-            try:
-                from ..api import client as api_client
+    def _submit_complexity(self, index: int) -> None:
+        hours = self._wh_combo.itemData(index)
+        if hours is None or not self._version_id:
+            return
+        try:
+            bk_feedback.send_rating(self._version_id, "working_hours", float(hours))
+            self._rate_status.setText(f"Complexity rated {hours:g} h")
+        except Exception as exc:
+            self._rate_status.setText(f"Failed: {exc}")
 
-                api_client.rate_asset(asset_id, "quality", float(score), api_key)
-                msg, ok = (f"Rated {score}/10", True)
-            except Exception as exc:
-                log.warning("Rating submission failed: %s", exc)
-                msg, ok = (f"Failed: {exc}", False)
+    def _apply_my_ratings(self) -> None:
+        mine = bk_feedback.ratings.get(self._version_id) or {}
+        quality = mine.get("quality")
+        if quality is not None:
+            for idx, lbl in enumerate(getattr(self, "_star_labels", []), start=1):
+                lbl.setText("★" if idx <= round(quality) else "☆")
+        combo = getattr(self, "_wh_combo", None)
+        hours = mine.get("working_hours")
+        if combo is not None and hours is not None:
+            found = combo.findData(float(hours))
+            if found >= 0:
+                combo.setCurrentIndex(found)
 
-            def _apply() -> None:
-                if not hasattr(self, "_rate_status"):
-                    return
-                self._rate_status.setText(msg)
-                if not ok:
-                    # Revert stars on failure.
-                    for lbl in getattr(self, "_star_labels", []):
-                        lbl.setText("☆")
+    def _show_comments(self) -> None:
+        view = getattr(self, "_comments_view", None)
+        if view is None:
+            return
+        rows = bk_feedback.comments.get(self._base_id) or []
+        lines = []
+        for row in rows:
+            who = str(row.get("userName") or row.get("user_name") or "Anonymous")
+            text = str(row.get("comment") or "").strip()
+            when = str(row.get("submitDate") or row.get("submit_date") or "")[:10]
+            prefix = "    ↳ " * int(row.get("level") or 0)
+            lines.append(f"{prefix}{who} ({when}): {text}" if when else f"{prefix}{who}: {text}")
+        view.setPlainText("\n".join(lines) if lines else "No comments yet.")
 
-            QTimer.singleShot(0, _apply)
+    def _post_comment(self) -> None:
+        try:
+            bk_feedback.post_comment(self._base_id, self._comment_input.text())
+        except Exception as exc:
+            self._comments_view.appendPlainText(f"⚠ {exc}")
+            return
+        self._comment_input.clear()
 
-        import threading
+    def _send_didnt_use(self) -> None:
+        reasons = bk_feedback.not_used_reasons
+        labels = ["No reason"] + [str(r.get("label") or r.get("name") or r.get("id")) for r in reasons]
+        choice, ok = QInputDialog.getItem(self, "I didn't use this", "Why didn't you use this asset?", labels, 0, False)
+        if not ok:
+            return
+        index = labels.index(choice)
+        reason_id = reasons[index - 1].get("id") if index > 0 else None
+        try:
+            bk_feedback.send_didnt_use(self._version_id, reason_id)
+        except Exception as exc:
+            self._rate_status.setText(f"Failed: {exc}")
 
-        threading.Thread(target=_worker, daemon=True).start()
+    def _on_feedback(self, kind: str, key: str) -> None:
+        try:
+            if kind == "rating" and key == self._version_id:
+                self._apply_my_ratings()
+            elif kind == "comments" and key == self._base_id:
+                self._show_comments()
+            elif kind == "message" and hasattr(self, "_rate_status"):
+                self._rate_status.setText(key)
+        except RuntimeError:
+            # The dialog's widgets were deleted (dialog closed).
+            bk_feedback.remove_listener(self._on_feedback)
 
     def _trigger_author_search(self, author_id: int, author_name: str) -> None:
         if _current_bar is not None:
@@ -927,6 +1049,7 @@ class AssetGrid(QWidget):
         self._design_year_max: int = 0
         self._geometry_nodes: bool = False
         self._extra_filters: dict[str, Any] = {}
+        self._category = ""
 
         self._tiles: list[AssetTile] = []
         self._next_fill: int = 0
@@ -1165,10 +1288,17 @@ class AssetGrid(QWidget):
             design_year_max=design_year_max,
             geometry_nodes=geometry_nodes,
             page_size=PAGE_SIZE,
-            extra_filters=self._extra_filters or None,
+            extra_filters=self._search_extra_filters() or None,
             on_results=self._bridge.results_ready.emit,
             on_error=self._bridge.error_occurred.emit,
         )
+
+    def _search_extra_filters(self) -> dict[str, Any]:
+        extra = dict(self._extra_filters)
+        category = getattr(self, "_category", "")
+        if category and "author_id" not in extra:
+            extra["category_subtree"] = category
+        return extra
 
     def set_tile_size(self, size: int) -> None:
         self._last_vw = 0
@@ -1177,6 +1307,10 @@ class AssetGrid(QWidget):
     def set_extra_filters(self, extra: dict[str, Any] | None) -> None:
         """Replace the active per-search filter dict (e.g. ``author_id``)."""
         self._extra_filters = dict(extra) if extra else {}
+
+    def set_category(self, slug: str) -> None:
+        """Narrow subsequent searches to a Blendkit category (``""`` for none)."""
+        self._category = bk_categories.search_slug(slug)
 
     def refresh_bookmark_badges(self) -> None:
         """Refresh every live tile's bookmark badge (e.g. after a sync)."""
@@ -1299,6 +1433,13 @@ class SearchBar(QWidget):
         layout.setSpacing(4)
 
         input_row = QHBoxLayout()
+        self.back_btn = QPushButton("◀")
+        self.forward_btn = QPushButton("▶")
+        for nav, tip in ((self.back_btn, "Previous search"), (self.forward_btn, "Next search")):
+            nav.setFixedWidth(24)
+            nav.setToolTip(tip)
+            nav.setEnabled(False)
+            input_row.addWidget(nav)
         self._input = QLineEdit()
         self._input.setPlaceholderText("Search Blendkit assets…")
         self._input.returnPressed.connect(self._emit)
@@ -1360,6 +1501,19 @@ class SearchBar(QWidget):
         # Remember this tab's query so it persists across tab switches.
         self._queries[asset_type] = query
         self.search_requested.emit(query, asset_type)
+
+    def set_search(self, query: str, asset_type: str) -> None:
+        """Show *query* on *asset_type*'s tab without emitting a search."""
+        self._pill_group.blockSignals(True)
+        for btn in self._pill_group.buttons():
+            if btn.property("asset_type") == asset_type:
+                btn.setChecked(True)
+        self._pill_group.blockSignals(False)
+        self._active_type = asset_type
+        self._queries[asset_type] = query
+        self._input.blockSignals(True)
+        self._input.setText(query)
+        self._input.blockSignals(False)
 
     @property
     def current_query(self) -> str:
@@ -2078,12 +2232,33 @@ class AssetBarWidget(QWidget):
         order_row.addWidget(self._order, stretch=1)
         layout.addLayout(order_row)
 
+        category_row = QHBoxLayout()
+        category_row.setContentsMargins(8, 0, 8, 4)
+        category_label = QLabel("Category")
+        category_row.addWidget(category_label)
+        self._category = QComboBox()
+        self._category.setToolTip("Narrow results to a Blendkit category")
+        category_label.setBuddy(self._category)
+        category_row.addWidget(self._category, stretch=1)
+        layout.addLayout(category_row)
+        self._category_type = ""
+        self._populate_categories(self._search_bar.current_asset_type, prefs.search_category)
+        self._category.currentIndexChanged.connect(self._on_category_changed)
+        bk_categories.add_listener(self._on_categories_updated)
+
+        self._history = bk_search.SearchHistory()
+        self._search_bar.back_btn.clicked.connect(lambda: self._navigate(self._history.back()))
+        self._search_bar.forward_btn.clicked.connect(lambda: self._navigate(self._history.forward()))
+        self._last_clipboard = ""
+        QApplication.clipboard().dataChanged.connect(self._check_clipboard)
+
         sep = QFrame()
         sep.setFrameShape(QFrame.HLine)
         sep.setStyleSheet("color: #333;")
         layout.addWidget(sep)
 
         self._grid = AssetGrid()
+        self._grid.set_category(self._category.currentData() or "")
         layout.addWidget(self._grid, stretch=1)
 
         # Refresh a pending "My assets only" search once the profile id loads.
@@ -2200,9 +2375,75 @@ class AssetBarWidget(QWidget):
         self._login_banner.show_error(message, retry_label="Log in")
         self._login_banner.setVisible(True)
 
+    # ── Categories, history and clipboard ────────────────────────────────────
+
+    def _populate_categories(self, asset_type: str, selected: str = "") -> None:
+        self._category.blockSignals(True)
+        self._category.clear()
+        self._category.addItem("All categories", "")
+        for label, slug in bk_categories.asset_categories(bk_categories.categories(), asset_type):
+            self._category.addItem(label, slug)
+        found = self._category.findData(selected)
+        self._category.setCurrentIndex(max(found, 0))
+        self._category.blockSignals(False)
+        self._category_type = asset_type
+
+    def _on_categories_updated(self) -> None:
+        try:
+            self._populate_categories(self._category_type or "model", self._category.currentData() or "")
+        except RuntimeError:
+            bk_categories.remove_listener(self._on_categories_updated)
+
+    def _sync_category_type(self, asset_type: str) -> None:
+        if asset_type != self._category_type:
+            self._populate_categories(asset_type)
+            self._grid.set_category("")
+
+    def _on_category_changed(self) -> None:
+        slug = self._category.currentData() or ""
+        prefs.search_category = slug
+        prefs.save()
+        self._grid.set_category(slug)
+        self._on_filters_changed()
+
+    def _update_history_buttons(self) -> None:
+        self._search_bar.back_btn.setEnabled(self._history.can_back())
+        self._search_bar.forward_btn.setEnabled(self._history.can_forward())
+
+    def _navigate(self, entry: tuple[str, str] | None) -> None:
+        if entry is None:
+            return
+        query, asset_type = entry
+        self._search_bar.set_search(query, asset_type)
+        self._run_search(query, asset_type, record=False)
+
+    def _check_clipboard(self) -> None:
+        if not prefs.clipboard_scan:
+            return
+        try:
+            text = QApplication.clipboard().text()
+        except RuntimeError:
+            return
+        if text == self._last_clipboard:
+            return
+        self._last_clipboard = text
+        parsed = bk_search.parse_clipboard(text)
+        if parsed is None:
+            return
+        asset_type, query = parsed
+        self._search_bar.set_search(query, asset_type)
+        self._run_search(query, asset_type)
+
     def _on_search(self, query: str, asset_type: str) -> None:
+        self._run_search(query, asset_type)
+
+    def _run_search(self, query: str, asset_type: str, *, record: bool = True) -> None:
         # User-initiated search via the search bar clears any sticky filters
         # (such as the author filter set by "Search by author").
+        if record:
+            self._history.push(query, asset_type)
+        self._update_history_buttons()
+        self._sync_category_type(asset_type)
         self._grid.set_extra_filters(None)
         self._grid.start_search(
             query,
@@ -2233,6 +2474,7 @@ class AssetBarWidget(QWidget):
         self._on_filters_changed()
 
     def _on_filters_changed(self) -> None:
+        self._sync_category_type(self._search_bar.current_asset_type)
         self._grid.start_search(
             self._search_bar.current_query,
             self._search_bar.current_asset_type,
