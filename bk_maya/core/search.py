@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import logging
 import os
+import re
 from collections.abc import Callable
 from typing import Any
 
@@ -27,6 +28,75 @@ ResultCallback = Callable[[list[dict[str, Any]], int, str], None]
 """Called with ``(results, total_count, next_url)`` when results arrive."""
 
 ErrorCallback = Callable[[str], None]
+
+
+# ── Clipboard and history ────────────────────────────────────────────────────
+
+CLIPBOARD_TYPES = ("model", "material", "scene", "hdr", "printable")
+
+
+def parse_clipboard(text: str) -> tuple[str, str] | None:
+    """``(asset_type, query)`` from blendkit.com's ``asset_base_id:… asset_type:…`` text.
+
+    Args:
+        text: Clipboard contents.
+
+    Returns:
+        The asset type and the ``asset_base_id:<id>`` query, or ``None`` when
+        the text is not an asset id copied on the website.
+    """
+    text = str(text or "").strip()
+    if not text.startswith("asset_base_id:"):
+        return None
+    index = text.find("asset_type:")
+    if index == -1:
+        return None
+    words = text[index + len("asset_type:") :].split()
+    kind = words[0].lower() if words else ""
+    kind = "hdr" if kind.startswith("hdr") else kind
+    if kind not in CLIPBOARD_TYPES:
+        return None
+    query = text[:index].strip()
+    if not re.fullmatch(r"asset_base_id:[0-9A-Za-z-]+", query):
+        return None
+    return kind, query
+
+
+class SearchHistory:
+    """Back/forward list of ``(query, asset_type)`` searches, like a web browser."""
+
+    def __init__(self, limit: int = 50) -> None:
+        self._items: list[tuple[str, str]] = []
+        self._index = -1
+        self._limit = limit
+
+    def push(self, query: str, asset_type: str) -> None:
+        entry = (query, asset_type)
+        if 0 <= self._index < len(self._items) and self._items[self._index] == entry:
+            return
+        del self._items[self._index + 1 :]
+        self._items.append(entry)
+        if len(self._items) > self._limit:
+            del self._items[0]
+        self._index = len(self._items) - 1
+
+    def can_back(self) -> bool:
+        return self._index > 0
+
+    def can_forward(self) -> bool:
+        return self._index < len(self._items) - 1
+
+    def back(self) -> tuple[str, str] | None:
+        if not self.can_back():
+            return None
+        self._index -= 1
+        return self._items[self._index]
+
+    def forward(self) -> tuple[str, str] | None:
+        if not self.can_forward():
+            return None
+        self._index += 1
+        return self._items[self._index]
 
 
 # ── tempdir per asset type (mirrors Blender's ``get_temp_dir``) ──────────────

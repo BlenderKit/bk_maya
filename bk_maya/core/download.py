@@ -61,16 +61,31 @@ _active_jobs: list[_DownloadController] = []
 # ---------------------------------------------------------------------------
 # USD material import order
 # ---------------------------------------------------------------------------
-# The exported USD carries BOTH a MaterialX network (higher PBR fidelity —
-# metallic / roughness / normal maps) and a UsdPreviewSurface fallback (see
-# client/tools/export_usd.py: generate_materialx_network=True). mayaUSDImport
-# walks this list per material and uses the first mode that yields a shader,
-# so MaterialX is listed first and UsdPreviewSurface is the fallback for any
-# material the MaterialX reader can't build.
+# The exported USD carries BOTH a UsdPreviewSurface network and a MaterialX
+# network (see client/tools/export_usd.py). mayaUSDImport walks this list per
+# material and uses the first mode that yields a shader. UsdPreviewSurface is
+# listed first: mayaUSD's MaterialX reader only wires base colour and opacity
+# (it drops the extract / normalmap nodes Blender writes for metallic,
+# roughness and normal maps), while the UsdPreviewSurface reader connects
+# all of them. MaterialX remains the fallback.
 _USD_SHADING_MODES = [
-    ("useRegistry", "MaterialX"),
     ("useRegistry", "UsdPreviewSurface"),
+    ("useRegistry", "MaterialX"),
 ]
+
+_COLOR_SHADER_INPUTS = frozenset(
+    {
+        "baseColor",
+        "color",
+        "coatColor",
+        "emissionColor",
+        "sheenColor",
+        "specularColor",
+        "subsurfaceColor",
+        "transmissionColor",
+    }
+)
+"""Shader inputs that take colour textures; every other textured input is data."""
 
 
 # ---------------------------------------------------------------------------
@@ -421,8 +436,16 @@ class _DownloadController:
         locator_name: str = "",
         surface_normal: Sequence[float] = (0.0, 1.0, 0.0),
         target_mesh: str = "",
+        resolution: str = "",
+        replace_node: str = "",
     ) -> None:
         self.asset = asset
+        # Texture resolution to download (defaults to the preference). A
+        # resolution change of an asset already in the scene passes its node
+        # as ``replace_node``: the new file is swapped in instead of imported.
+        self.resolution = str(resolution or prefs.max_resolution)
+        self.replace_node = replace_node
+        self._last_step = "Starting"
         self.location = tuple(location)
         self.rotation_y = float(rotation_y)
         self.surface_normal = tuple(surface_normal)
@@ -509,7 +532,7 @@ class _DownloadController:
         )
         os.makedirs(self.work_dir, exist_ok=True)
 
-        res_key = _resolution_key(prefs.max_resolution)
+        res_key = _resolution_key(self.resolution)
         blend_name = f"{slug}_{res_key}_{asset_id}.blend" if res_key else f"{slug}_{asset_id}.blend"
         self.blend_path = os.path.join(self.work_dir, blend_name)
         self.out_usd = os.path.splitext(self.blend_path)[0] + ".usd"
@@ -529,7 +552,7 @@ class _DownloadController:
 
         args = {
             "asset_data": self.asset,
-            "max_resolution": prefs.max_resolution,
+            "max_resolution": self.resolution,
             "blend_path": self.blend_path,
             "out_usd": self.out_usd,
             "api_key": auth.get_api_key(),
@@ -607,6 +630,7 @@ class _DownloadController:
         log.debug("[BK download] %.0f%% %s", frac * 100, msg)
         self._set_locator_progress(frac)
         step = (msg or "Downloading").strip()
+        self._last_step = step
         self._set_locator_label(status=f"{step}: {int(round(frac * 100))}%")  # noqa: RUF046
 
     def _on_status(self, s: str) -> None:
@@ -614,6 +638,7 @@ class _DownloadController:
             return
         log.info("[BK download] %s", s)
         if s:
+            self._last_step = s.strip()
             self._set_locator_label(status=s.strip())
 
     def _on_log_line(self, line: str) -> None:
@@ -626,7 +651,7 @@ class _DownloadController:
         self._set_locator_state("idle")
         self._delete_locator()
         self._cleanup()
-        self._notify_ui(f"Download failed: {msg}")
+        self._notify_ui(failure_message(self.asset, self._last_step, msg))
 
     @staticmethod
     def _notify_ui(message: str, settings_tab: str | None = None) -> None:
@@ -671,7 +696,9 @@ class _DownloadController:
 
         def _do_import() -> None:
             try:
-                if self.is_material:
+                if self.replace_node:
+                    self._replace_source(out_path)
+                elif self.is_material:
                     self._assign_material_usd(out_path)
                 else:
                     self._import_usd(out_path)
@@ -680,7 +707,9 @@ class _DownloadController:
             except Exception as exc:
                 log.exception("[BK download] import failed: %s", exc)
                 self._set_locator_state("idle")
-                if self.is_material:
+                if self.replace_node:
+                    self._notify_ui(f"Resolution change failed: {exc}")
+                elif self.is_material:
                     self._delete_locator()
                     self._notify_ui(f"Material assign failed: {exc}")
             finally:
@@ -827,10 +856,30 @@ class _DownloadController:
         grp_name = "BK_" + re.sub(r"[^A-Za-z0-9_]", "_", self.asset.get("name", "asset"))
         grp = cmds.group(new_roots, name=grp_name)
         self._position_group(grp)
+        from . import scene_assets
+
+        scene_assets.tag_node(grp, self.asset, self.resolution, usd_path)
+
+    def _replace_source(self, usd_path: str) -> None:
+        """Point an asset already in the scene at the file of another resolution."""
+        from . import scene_assets
+
+        node = self.replace_node
+        if not cmds.objExists(node):
+            raise RuntimeError(f"The asset node no longer exists: {node}")
+        replaced = repoint_usd(node, usd_path)
+        if not replaced:
+            raise RuntimeError(
+                "Only assets brought in as a USD stage or reference can change resolution. "
+                "Delete the imported asset and drag it in again."
+            )
+        scene_assets.tag_node(node, self.asset, self.resolution, usd_path)
+        log.info("[BK download] %s now uses %s (%d node(s))", node, usd_path, replaced)
 
     def _bring_in_as_import(self, usd_path: str) -> list[str]:
         """Merge the USD geometry into the scene; return the new root nodes."""
         before = set(cmds.ls(assemblies=True) or [])
+        files_before = set(cmds.ls(type="file") or [])
 
         imported_via_command = False
         try:
@@ -873,6 +922,7 @@ class _DownloadController:
                 )
 
         after = set(cmds.ls(assemblies=True) or [])
+        set_data_maps_raw(set(cmds.ls(type="file") or []) - files_before)
         return list(after - before)
 
     def _bring_in_as_reference(self, usd_path: str) -> list[str]:
@@ -1197,7 +1247,7 @@ class _DownloadController:
             signed = resolve_signed_url_via_client(
                 base_url,
                 self.asset,
-                prefs.max_resolution,
+                self.resolution,
                 api_key=auth.get_api_key(),
                 app_id=_client_app_id(),
                 addon_version=_client_addon_version(),
@@ -1205,7 +1255,7 @@ class _DownloadController:
                 scene_uuid=scene_uuid,
             )
             ext = self._url_ext(signed) or ".exr"
-            res_key = _resolution_key(prefs.max_resolution)
+            res_key = _resolution_key(self.resolution)
             slug = _slugify(asset_name)
             fname = f"{slug}_{res_key}{ext}" if res_key else f"{slug}{ext}"
             dest = os.path.join(self.work_dir, fname)
@@ -1245,7 +1295,7 @@ class _DownloadController:
     def _hdri_failed(self, msg: str) -> None:
         self._stop_hdri_progress()
         log.error("[BK hdri] %s", msg)
-        self._notify_ui(f"HDRI download failed: {msg}")
+        self._notify_ui(failure_message(self.asset, "Downloading HDRI", msg))
         self._clear_hud()
         self._cleanup()
 
@@ -1303,6 +1353,19 @@ class _DownloadController:
             raise FileNotFoundError(hdr_path)
 
         self._ensure_arnold_plugin()
+        from . import scene_assets
+
+        # As in Blender, where a new HDRI replaces the world texture, reuse
+        # the Blendkit dome light already in the scene and swap its image.
+        existing = self.replace_node or scene_assets.find_hdri_dome()
+        if existing and self._swap_dome_image(existing, hdr_path):
+            scene_assets.tag_node(existing, self.asset, self.resolution, hdr_path)
+            try:
+                cmds.select(existing, replace=True)
+            except Exception:
+                pass
+            log.info("[BK hdri] replaced the image of %s ← %s", existing, hdr_path)
+            return
 
         base = "BK_HDRI_" + re.sub(r"[^A-Za-z0-9_]", "_", self.asset.get("name", "hdri"))
         # aiSkyDomeLight is a light shape; shadingNode parents it under a new
@@ -1326,6 +1389,7 @@ class _DownloadController:
             log.debug("[BK hdri] colorSpace setup skipped: %s", exc)
 
         cmds.connectAttr(file_node + ".outColor", dome_shape + ".color", force=True)
+        scene_assets.tag_node(dome_tr or dome_shape, self.asset, self.resolution, hdr_path)
 
         try:
             cmds.select(dome_tr or dome_shape, replace=True)
@@ -1341,6 +1405,16 @@ class _DownloadController:
             )
         except Exception:
             pass
+
+    @staticmethod
+    def _swap_dome_image(dome: str, hdr_path: str) -> bool:
+        """Point the file texture driving *dome*'s colour at *hdr_path*."""
+        shapes = cmds.listRelatives(dome, shapes=True, fullPath=True) or [dome]
+        for shape in shapes:
+            for file_node in cmds.listConnections(shape + ".color", source=True, type="file") or []:
+                cmds.setAttr(file_node + ".fileTextureName", hdr_path, type="string")
+                return True
+        return False
 
     @staticmethod
     def _ensure_arnold_plugin() -> None:
@@ -1399,6 +1473,94 @@ class _DownloadController:
 # ---------------------------------------------------------------------------
 # Public API
 # ---------------------------------------------------------------------------
+
+
+def is_data_map(destinations: Sequence[str]) -> bool:
+    """``True`` when a texture only feeds non-colour inputs (roughness, normal...).
+
+    Args:
+        destinations: Destination plugs (``node.attr``) of the texture's outputs.
+
+    Returns:
+        ``False`` for an unconnected texture or one feeding any colour input.
+    """
+    attrs = [plug.split(".", 1)[-1] for plug in destinations]
+    return bool(attrs) and not any(attr in _COLOR_SHADER_INPUTS for attr in attrs)
+
+
+def set_data_maps_raw(file_nodes: set[str] | Sequence[str]) -> int:
+    """Set metallic / roughness / normal / opacity textures to the Raw colour space.
+
+    The USD marks these textures ``raw``, but mayaUSDImport leaves Maya's
+    colour-space file rules to pick sRGB for ``.jpg`` / ``.png``, which
+    brightens data maps. Colour textures are left as imported.
+
+    Args:
+        file_nodes: Maya ``file`` nodes created by the import.
+
+    Returns:
+        How many nodes were switched to Raw.
+    """
+    changed = 0
+    for node in file_nodes:
+        try:
+            destinations = cmds.listConnections(node, source=False, destination=True, plugs=True) or []
+            if not is_data_map(destinations):
+                continue
+            cmds.setAttr(node + ".ignoreColorSpaceFileRules", 1)
+            cmds.setAttr(node + ".colorSpace", "Raw", type="string")
+            changed += 1
+        except Exception as exc:
+            log.debug("[BK download] colour space of %s left as is: %s", node, exc)
+    return changed
+
+
+def failure_message(asset: dict[str, Any], step: str, error: str) -> str:
+    """User-facing download error naming the asset and the last step reached."""
+    name = str(asset.get("name") or asset.get("displayName") or asset.get("assetBaseId") or "asset")
+    step = (step or "").strip().rstrip(":")
+    where = f" while {step[:1].lower()}{step[1:]}" if step else ""
+    return f"Could not bring in '{name}'{where}: {error}"
+
+
+def repoint_usd(node: str, usd_path: str) -> int:
+    """Point USD stages and references under *node* at *usd_path*; return how many."""
+    if cmds is None:
+        return 0
+    replaced = 0
+    shapes = cmds.listRelatives(node, allDescendents=True, type="mayaUsdProxyShape", fullPath=True) or []
+    if cmds.nodeType(node) == "mayaUsdProxyShape":
+        shapes.append(node)
+    for shape in shapes:
+        cmds.setAttr(shape + ".filePath", usd_path, type="string")
+        replaced += 1
+    ref_nodes: set[str] = set()
+    for child in [node, *(cmds.listRelatives(node, allDescendents=True, fullPath=True) or [])]:
+        try:
+            if cmds.referenceQuery(child, isNodeReferenced=True):
+                ref_nodes.add(cmds.referenceQuery(child, referenceNode=True))
+        except Exception:
+            continue
+    for ref in ref_nodes:
+        cmds.file(usd_path, loadReference=ref)
+        replaced += 1
+    return replaced
+
+
+def change_resolution(node: str, resolution: str) -> bool:
+    """Download *resolution* of the asset on *node* and swap it in; ``False`` if not an asset."""
+    from . import scene_assets
+
+    asset = scene_assets.asset_from_node(node)
+    if not asset:
+        return False
+    if not ensure_download_access(asset):
+        return True
+    ctrl = _DownloadController(asset, (0.0, 0.0, 0.0), 0.0, resolution=resolution, replace_node=node)
+    _active_jobs.append(ctrl)
+    if not ctrl.start() and ctrl in _active_jobs:
+        _active_jobs.remove(ctrl)
+    return True
 
 
 def ensure_download_access(asset: dict[str, Any]) -> bool:

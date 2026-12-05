@@ -144,9 +144,27 @@ def _build_menu() -> None:
         ),
     )
     cmds.menuItem(
+        label="Sign Up…",
+        annotation="Create a Blendkit account in the browser, then log in",
+        command=(
+            "import threading, bk_maya.core.auth as _a;"
+            "threading.Thread(target=lambda: _a.login(signup=True), daemon=True).start();"
+            "print('[Blendkit] Browser sign-up started.')"
+        ),
+    )
+    cmds.menuItem(
         label="Log Out",
         annotation="Revoke stored credentials",
         command=("import bk_maya.core.auth as _a; _a.logout();print('[Blendkit] Logged out.')"),
+    )
+
+    cmds.menuItem(divider=True)
+
+    # ── Assets in the scene ──────────────────────────────────────────────────
+    cmds.menuItem(
+        label="Change Resolution of Selected Asset…",
+        annotation="Download another texture resolution of the selected Blendkit asset and swap it in",
+        command="import bk_maya.ui.scene_actions as _sa; _sa.change_selected_resolution()",
     )
 
     cmds.menuItem(divider=True)
@@ -331,6 +349,14 @@ def initializePlugin(plugin: om2.MObject) -> None:
     except Exception as exc:
         print(f"[Blendkit] Menu not created: {exc}")
 
+    # Report Blendkit assets present in saved scenes (creator credit).
+    try:
+        from bk_maya.core import scene_assets
+
+        scene_assets.register_callbacks()
+    except Exception as exc:
+        print(f"[Blendkit] Scene-save callback not registered: {exc}")
+
     # Non-blocking check for a newer release (respects user prefs).
     _maybe_check_for_updates()
 
@@ -344,10 +370,18 @@ def uninitializePlugin(plugin: om2.MObject) -> None:
     except Exception as exc:
         print(f"[Blendkit] Menu removal error: {exc}")
 
-    # Stop the local blenderkit-client process we spawned (if any).
+    try:
+        from bk_maya.core import scene_assets
+
+        scene_assets.unregister_callbacks()
+    except Exception as exc:
+        print(f"[Blendkit] Scene-save callback removal error: {exc}")
+
+    # Leave the shared Client, then stop the process we spawned (if any).
     try:
         from bk_maya.core import client_lib
 
+        client_lib.unsubscribe()
         client_lib.shutdown()
     except Exception as exc:
         print(f"[Blendkit] Client shutdown error: {exc}")

@@ -72,7 +72,8 @@ jobs:
                   tests.test_prx_format_roundtrip \
                   tests.test_global_vars \
                   tests.test_maya_plugin_bootstrap \
-                  tests.test_issue_reporting
+                  tests.test_issue_reporting \
+                  tests.test_blender_parity
           python -m coverage xml -o coverage-maya-port.xml
       - name: Upload Maya-port coverage to Codecov
         uses: codecov/codecov-action@v4

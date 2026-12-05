@@ -185,15 +185,20 @@ def build_search_url(
         for k, v in extra_params.items():
             if k == "is_free":
                 free_first = bool(v) and str(v).lower() not in ("false", "0", "")
+            elif k == "category_subtree" and (not v or v in ASSET_TYPES):
+                # A whole asset type as a subtree gives irrelevant results (Blender).
+                continue
             else:
                 filter_params[k] = v
 
     if order:
         effective_order = order
-    elif not query:
-        effective_order = "-last_blend_upload,-last_zip_file_upload"
-    else:
+    elif query:
         effective_order = "_score"
+    elif "category_subtree" in filter_params:
+        effective_order = "-score,_score"
+    else:
+        effective_order = "-last_blend_upload,-last_zip_file_upload"
 
     if free_first:
         effective_order = "-is_free," + effective_order
