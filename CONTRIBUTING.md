@@ -19,10 +19,14 @@ Client binaries for 3 platforms on 2 architectures (windows x86_64, windows
 arm64, macos x86_64, macos arm64, linux x86_64, linux arm64). Users install by
 unzipping **both** items into a Maya `modules` directory and restarting Maya.
 
-Because Maya ships different Python interpreters per version, releases publish
-**two** zips that differ only in their vendored `lib/`:
-- `blendkit-maya-<version>-py39.zip` — Maya 2023 (Python 3.9),
-- `blendkit-maya-<version>-py311.zip` — Maya 2024–2027 (Python 3.11).
+Releases publish **one** zip, `blendkit-maya-<version>.zip`, for every
+supported Maya (2023–2027). Maya 2023 runs Python 3.9 with PySide2, Maya 2024
+Python 3.10, Maya 2025/2026 Python 3.11 and Maya 2027 Python 3.13, all with
+PySide6. The plugin code targets Python 3.9 (Ruff `target-version`), the Qt UI
+goes through the vendored `qtpy` shim, and the vendored packages are pure Python
+resolved for Python 3.9 (`MIN_MAYA_PYTHON` in `bk_maya/dev.py`). Only vendor
+pure-Python packages that still support Python 3.9; a compiled or 3.10+-only
+dependency would need separate per-interpreter zips again.
 
 When the plugin loads, it chooses the correct Client binary for the platform and
 architecture and copies it to the user's Blendkit data directory, from which the
@@ -108,10 +112,6 @@ To build run:
 python bk_maya/dev.py build
 ```
 
-Pass `--python {current,3.9,3.11,both}` to control which Maya interpreter the
-vendored `lib/` targets; `both` emits the `-py39` and `-py311` zips that are
-shipped in releases.
-
 #### Development build: build for quick testing
 
 `bk_maya/dev.py` accepts `--install-at` to copy the built `blendkit/` module and
@@ -141,8 +141,8 @@ binaries available there automatically. Make sure the bump is merged into
 
 Releases run through `python bk_maya/dev.py release`, which downloads the
 *signed* `bk_client.zip` from the `bk_client` GitHub releases (or unpacks a
-locally supplied bundle via `--client-build`). CI runs it with `--python both`
-and publishes the `-py39` and `-py311` zips alongside `SHA256SUMS.txt`.
+locally supplied bundle via `--client-build`). CI publishes the resulting zip
+alongside `SHA256SUMS.txt`.
 Each push to `main` publishes an alpha prerelease with GitHub-generated release
 notes based on Git history and merged pull requests. To publish a stable release,
 open **Actions > Release > Run workflow**, select `main`, and run the workflow.
