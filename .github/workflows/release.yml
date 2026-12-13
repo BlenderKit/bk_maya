@@ -72,7 +72,7 @@ jobs:
         # signed bundle instead, append: --client-build <bk_client.zip>
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: python bk_maya/dev.py release --channel "${{ steps.channel.outputs.channel }}" --python both
+        run: python bk_maya/dev.py release --channel "${{ steps.channel.outputs.channel }}"
 
       - name: Read built version
         id: version
@@ -84,15 +84,13 @@ jobs:
       - name: Name the artifacts
         id: artifact
         run: |
-          # One zip per Maya interpreter: -py39 (Maya 2023) and -py311 (Maya 2024-2027).
-          PY39="out/blendkit-maya-${{ steps.version.outputs.version }}-py39.zip"
-          PY311="out/blendkit-maya-${{ steps.version.outputs.version }}-py311.zip"
-          ls -l "$PY39" "$PY311"
-          (cd out && sha256sum "$(basename "$PY39")" "$(basename "$PY311")" > SHA256SUMS.txt)
+          # One zip for every supported Maya (2023-2027).
+          ZIP="out/blendkit-maya-${{ steps.version.outputs.version }}.zip"
+          ls -l "$ZIP"
+          (cd out && sha256sum "$(basename "$ZIP")" > SHA256SUMS.txt)
           {
             echo "files<<EOF"
-            echo "$PY39"
-            echo "$PY311"
+            echo "$ZIP"
             echo "out/SHA256SUMS.txt"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
@@ -116,13 +114,11 @@ jobs:
             - Version: `${{ steps.version.outputs.version }}`
             - Commit: ${{ github.sha }}
 
-            **Install:** download the zip for your Maya version, unzip it into a
+            **Install:** download the zip (Maya 2023–2027), unzip it into a
             Maya `modules` directory, then restart Maya. Blender 5.0+ and Maya
             USD are required separately for model and material conversion.
 
-            - `…-py39.zip` → Maya 2023 (Python 3.9)
-            - `…-py311.zip` → Maya 2024–2027 (Python 3.11)
-            - `SHA256SUMS.txt` → archive checksums
+            - `SHA256SUMS.txt` → archive checksum
           files: ${{ steps.artifact.outputs.files }}
 
       # ── STABLE: a normal, versioned release ───────────────────────────────
@@ -141,11 +137,9 @@ jobs:
 
             - Commit: ${{ github.sha }}
 
-            **Install:** download the zip for your Maya version, unzip it into a
+            **Install:** download the zip (Maya 2023–2027), unzip it into a
             Maya `modules` directory, then restart Maya. Blender 5.0+ and Maya
             USD are required separately for model and material conversion.
 
-            - `…-py39.zip` → Maya 2023 (Python 3.9)
-            - `…-py311.zip` → Maya 2024–2027 (Python 3.11)
-            - `SHA256SUMS.txt` → archive checksums
+            - `SHA256SUMS.txt` → archive checksum
           files: ${{ steps.artifact.outputs.files }}

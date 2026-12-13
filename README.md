@@ -39,19 +39,18 @@ not by itself guarantee that every Maya/OS combination has been tested.
 
 ## Installation
 
-1. Download the latest [stable release](https://github.com/BlenderKit/bk_maya/releases/latest).
+1. Download `blendkit-maya-<version>.zip` from the latest
+   [stable release](https://github.com/BlenderKit/bk_maya/releases/latest).
+   The same archive works in every supported Maya (2023–2027).
    For experimental builds, choose an alpha from [all releases](https://github.com/BlenderKit/bk_maya/releases).
-2. Choose **one** archive:
-   - `-py39.zip` for Maya 2023.
-   - `-py311.zip` for Maya 2024–2027.
-3. Extract the archive and place **both** `blendkit.mod` and the `blendkit`
+2. Extract the archive and place **both** `blendkit.mod` and the `blendkit`
    folder into your Maya modules directory. Create it if necessary:
    - Windows: `Documents\maya\modules`
    - macOS: `~/Library/Preferences/Autodesk/maya/modules`
    - Linux: `~/maya/modules`
-4. Restart Maya. In **Windows > Settings/Preferences > Plug-in Manager**, find
+3. Restart Maya. In **Windows > Settings/Preferences > Plug-in Manager**, find
    `maya_plugin.py` and enable **Loaded** and, optionally, **Auto load**.
-5. Open **Blendkit > Open Asset Bar**. Use **Blendkit > Log In** to sign in.
+4. Open **Blendkit > Open Asset Bar**. Use **Blendkit > Log In** to sign in.
 
 The archive also contains `INSTALL.txt`. To update, replace the installed
 `blendkit.mod` and `blendkit` folder with the new versions and restart Maya.
@@ -60,9 +59,9 @@ items, and restart Maya.
 
 ### Verify your download
 
-Each release provides `SHA256SUMS.txt` for its two zip files. Compare the
-downloaded file's SHA-256 hash with the matching line in that file. For example,
-on Windows PowerShell run `Get-FileHash .\blendkit-maya-<version>-py311.zip`
+Each release provides `SHA256SUMS.txt` for its zip file. Compare the
+downloaded file's SHA-256 hash with the line in that file. For example,
+on Windows PowerShell run `Get-FileHash .\blendkit-maya-<version>.zip`
 and compare the `Hash` value. On macOS or Linux, run `shasum -a 256 <zip-file>`
 and compare the output. Checksums detect corruption; they are not a signature.
 
