@@ -3,6 +3,8 @@
   <h1>Blendkit for Maya</h1>
   <p>Find, download, and place Blendkit assets without leaving Autodesk Maya.</p>
 
+  ![GitHub Downloads (all assets, all releases)](https://img.shields.io/github/downloads/blenderkit/bk_maya/total?color=blue)
+  ![GitHub Downloads (all assets, latest release)](https://img.shields.io/github/downloads/blenderkit/bk_maya/latest/total?color=blue)
   [![GitHub Release](https://img.shields.io/github/v/release/blenderkit/bk_maya?color=green)](https://github.com/BlenderKit/bk_maya/releases/latest)
   [![License](https://img.shields.io/github/license/blenderkit/bk_maya.svg?color=orange)](LICENSE)
 </div>
