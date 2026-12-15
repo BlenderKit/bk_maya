@@ -612,25 +612,15 @@ class BkPlacementDrawOverride(omr2.MPxDrawOverride):
                 for ai, bi in _BBOX_EDGES:
                     drawManager.line(fill_corners[ai], fill_corners[bi])
 
-        # Proxor / bbox share the asset's local frame, but the bbox is
-        # drawn re-anchored to its bottom-centre so the cursor controls
-        # that anchor. Apply the same shift to the proxor data so the
-        # wireframe + hologram mesh line up with the cyan box (and with
-        # the final imported geometry, which is also re-anchored on import).
-        proxor_anchor = (
-            (bbox_min[0] + bbox_max[0]) * 0.5,
-            bbox_min[1],
-            (bbox_min[2] + bbox_max[2]) * 0.5,
-        )
+        # Proxor data is already re-anchored to its own bottom-centre at load
+        # time (``placement._anchor_proxor_bottom_centre``) — the same rule
+        # the import uses on the real geometry — so it is drawn as-is.
 
         # ── Proxor hologram mesh (filled triangles) ─────────────────────
         if proxor_mesh and len(proxor_mesh) >= 3:
-            shifted_mesh = [
-                (v[0] - proxor_anchor[0], v[1] - proxor_anchor[1], v[2] - proxor_anchor[2]) for v in proxor_mesh
-            ]
             _draw_proxor_mesh(
                 drawManager,
-                shifted_mesh,
+                proxor_mesh,
                 loc,
                 rot_y,
                 nrm,
@@ -642,9 +632,6 @@ class BkPlacementDrawOverride(omr2.MPxDrawOverride):
 
         # ── Proxor wireframe (optional) ─────────────────────────────────
         if proxor:
-            ax0, ay0, az0 = proxor_anchor
-            # Re-anchor polylines to bbox bottom-centre (see proxor mesh above).
-            proxor_shifted = [[(p[0] - ax0, p[1] - ay0, p[2] - az0) for p in poly] for poly in proxor]
             # Fill-cutoff is now measured in the shifted frame (bottom = 0).
             fill_top_shifted = dl_prog * max(1e-3, bbox_max[1] - bbox_min[1])
             # Two-pass clip on the local-y threshold so the proxor visually
@@ -666,7 +653,7 @@ class BkPlacementDrawOverride(omr2.MPxDrawOverride):
 
             below_segs: list[tuple] = []
             above_segs: list[tuple] = []
-            for polyline in proxor_shifted:
+            for polyline in proxor:
                 if len(polyline) < 2:
                     continue
                 for i in range(len(polyline) - 1):

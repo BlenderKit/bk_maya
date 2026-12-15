@@ -1033,6 +1033,46 @@ def _load_proxor_lines(asset_data: dict[str, Any]) -> list[list[tuple]]:
     return _load_proxor_payload(asset_data).get("lines", [])
 
 
+def _anchor_proxor_bottom_centre(data: dict[str, Any]) -> None:
+    """Shift proxor ``lines``/``mesh`` in place so their bottom-centre is 0,0,0.
+
+    PRX positions are absolute in the asset's upload-scene space (Blender
+    world x ``_BLENDER_TO_PRX``), not relative to the asset's pivot. The
+    imported asset is re-anchored on its own bbox bottom-centre
+    (``download._position_group``), so do the same with the proxor's own
+    bounds. This keeps the preview independent of the API bbox, which can
+    disagree with the geometry (axis conventions, stale metadata).
+    """
+    mesh = data.get("mesh") or []
+    lines = data.get("lines") or []
+    pts = mesh or [p for seg in lines for p in seg]
+    if not pts:
+        return
+    xs = [p[0] for p in pts]
+    ys = [p[1] for p in pts]
+    zs = [p[2] for p in pts]
+    ox = (min(xs) + max(xs)) * 0.5
+    oy = min(ys)
+    oz = (min(zs) + max(zs)) * 0.5
+    data["mesh"] = [(p[0] - ox, p[1] - oy, p[2] - oz) for p in mesh]
+    data["lines"] = [[(p[0] - ox, p[1] - oy, p[2] - oz) for p in seg] for seg in lines]
+
+
+def _blender_bbox_to_maya(
+    bbox_min: tuple[float, float, float], bbox_max: tuple[float, float, float]
+) -> tuple[tuple[float, float, float], tuple[float, float, float]]:
+    """Convert a Blender Z-up bbox to Maya Y-up: ``(x, y, z) -> (x, z, -y)``.
+
+    Same mapping the USD import and the proxor loader use; min/max are
+    re-ordered per axis because negating Y swaps them.
+    """
+    sw_min = (bbox_min[0], bbox_min[2], -bbox_min[1])
+    sw_max = (bbox_max[0], bbox_max[2], -bbox_max[1])
+    mn = tuple(min(sw_min[i], sw_max[i]) for i in range(3))
+    mx = tuple(max(sw_min[i], sw_max[i]) for i in range(3))
+    return mn, mx  # type: ignore[return-value]
+
+
 def _parse_prxc(prxc_path: str) -> dict[str, Any]:
     """Read a ``.prxc`` from disk and return both lines and mesh data.
 
@@ -1054,6 +1094,7 @@ def _parse_prxc(prxc_path: str) -> dict[str, Any]:
         scale = _meters_to_internal()
         out["lines"] = prx_to_line_segments(payload, world_scale=scale, axis_swap_yz=False)
         out["mesh"] = prx_to_mesh_triangles(payload, world_scale=scale, axis_swap_yz=False)
+        _anchor_proxor_bottom_centre(out)
         log.debug("Proxor loaded from %s: %d segments, %d mesh verts", prxc_path, len(out["lines"]), len(out["mesh"]))
     except Exception as exc:
         log.debug("Proxor parse failed for %s: %s", prxc_path, exc)
@@ -1464,12 +1505,8 @@ class DragSession(QObject):  # type: ignore
         bbox_min = _coerce_bbox(raw_min, default_min)
         bbox_max = _coerce_bbox(raw_max, default_max)
 
-        # Maya is Y-up; Blendkit/Blender is Z-up. Swap Y/Z so the asset's
-        # "up" axis points up in Maya, then re-order min/max per-axis.
-        sw_min = (bbox_min[0], bbox_min[2], bbox_min[1])
-        sw_max = (bbox_max[0], bbox_max[2], bbox_max[1])
-        bbox_min = tuple(min(sw_min[i], sw_max[i]) for i in range(3))
-        bbox_max = tuple(max(sw_min[i], sw_max[i]) for i in range(3))
+        # Maya is Y-up; Blendkit/Blender is Z-up.
+        bbox_min, bbox_max = _blender_bbox_to_maya(bbox_min, bbox_max)
 
         _prxc = _load_proxor_payload(asset_data)
         _active_state = _State(
@@ -2455,10 +2492,7 @@ def place_at_origin(asset_data: dict[str, Any], thumb_path: str) -> None:
     default_max = (0.5 * scale, 1.0 * scale, 0.5 * scale)
     bbox_min = _coerce_bbox(asset_data.get("bbox_min"), default_min)
     bbox_max = _coerce_bbox(asset_data.get("bbox_max"), default_max)
-    sw_min = (bbox_min[0], bbox_min[2], bbox_min[1])
-    sw_max = (bbox_max[0], bbox_max[2], bbox_max[1])
-    bbox_min = tuple(min(sw_min[i], sw_max[i]) for i in range(3))
-    bbox_max = tuple(max(sw_min[i], sw_max[i]) for i in range(3))
+    bbox_min, bbox_max = _blender_bbox_to_maya(bbox_min, bbox_max)
     _prxc = _load_proxor_payload(asset_data)
     _active_state = _State(
         asset_data=asset_data,
