@@ -152,6 +152,7 @@ def _try_cancel_at_cursor() -> bool:
         return False
 
     radius2 = (_BADGE_HIT_RADIUS_PX * dpr) ** 2
+    off_x, off_y = locator_state.badge_pixel_offset()
     for ctrl in _active_jobs:
         name = getattr(ctrl, "locator_name", "") or ""
         if not name or not cmds.objExists(name):
@@ -162,9 +163,9 @@ def _try_cancel_at_cursor() -> bool:
             bmx = cmds.getAttr(name + ".bboxMax")[0]
         except Exception:
             continue
-        _n, _s, badge = locator_state.gizmo_anchors(loc, bmn, bmx)
+        name_anchor, _s = locator_state.gizmo_anchors(loc, bmn, bmx)
         try:
-            out = view.worldToView(om2.MPoint(badge[0], badge[1], badge[2]))
+            out = view.worldToView(om2.MPoint(*name_anchor))
         except Exception:
             continue
         # API 2.0 returns (x, y, wasClipped); some builds nest as ([x, y], bool).
@@ -172,9 +173,11 @@ def _try_cancel_at_cursor() -> bool:
             vx, vy = out[0][0], out[0][1]
         else:
             vx, vy = out[0], out[1]
-        # worldToView origin is bottom-left; convert to Qt top-left device px.
-        sx = float(vx)
-        sy = float(port_h) - float(vy)
+        # The badge sits at a fixed pixel offset from the projected name
+        # anchor (same offset the draw override uses). worldToView origin is
+        # bottom-left; convert to Qt top-left device px.
+        sx = float(vx) + off_x
+        sy = float(port_h) - (float(vy) + off_y)
         if (sx - click_x) ** 2 + (sy - click_y) ** 2 <= radius2:
             log.info("[BK download] cancel badge clicked for %s", name)
             ctrl.cancel()

@@ -284,6 +284,22 @@ def _draw_proxor_mesh(
             log.debug("proxor mesh draw failed: %s", exc)
 
 
+def _project_to_viewport(frameContext, point) -> tuple[float, float] | None:
+    """Project a world-space ``MPoint`` to viewport pixels (bottom-left origin).
+
+    Returns ``(x, y)`` or ``None`` when the point is behind the camera.
+    """
+    try:
+        m = frameContext.getMatrix(omr2.MFrameContext.kViewProjMtx)
+        _ox, _oy, w, h = frameContext.getViewportDimensions()
+    except Exception:
+        return None
+    p = point * m
+    if p.w <= 1e-9:
+        return None
+    return ((p.x / p.w * 0.5 + 0.5) * w, (p.y / p.w * 0.5 + 0.5) * h)
+
+
 def _bbox_corners(loc: tuple, rot_y: float, mn: tuple, mx: tuple, normal: tuple = (0.0, 1.0, 0.0)) -> list[tuple]:
     # Local-space corners of the bbox plus an arrow tip vertex (index 8)
     # that projects forward on -Z from the bottom-front edge centre — small
@@ -701,7 +717,7 @@ class BkPlacementDrawOverride(omr2.MPxDrawOverride):
         if label_name or label_status:
             # Anchor a little above the bbox top so text doesn't z-fight
             # with the wireframe.
-            name_anchor_t, status_anchor_t, badge_anchor_t = _state.gizmo_anchors((cx, cy, cz), bbox_min, bbox_max)
+            name_anchor_t, status_anchor_t = _state.gizmo_anchors((cx, cy, cz), bbox_min, bbox_max)
             anchor = om2.MPoint(*name_anchor_t)
             try:
                 drawManager.setFontSize(12)
@@ -729,14 +745,16 @@ class BkPlacementDrawOverride(omr2.MPxDrawOverride):
                 cancellable = bool(node_name) and _state.has_cancel_callback(node_name)
             except Exception:
                 cancellable = False
-            if cancellable:
-                badge = om2.MPoint(*badge_anchor_t)
+            badge_px = _project_to_viewport(frameContext, anchor) if cancellable else None
+            if badge_px is not None:
+                off_x, off_y = _state.badge_pixel_offset()
+                badge = om2.MPoint(badge_px[0] + off_x, badge_px[1] + off_y, 0.0)
                 try:
                     drawManager.setFontSize(13)
                 except Exception:
                     pass
                 drawManager.setColor(om2.MColor((0.95, 0.25, 0.22, 1.0)))
-                drawManager.text(badge, "[X]", omr2.MUIDrawManager.kCenter)
+                drawManager.text2d(badge, "[X]", omr2.MUIDrawManager.kCenter)
 
         drawManager.endDrawable()
 
