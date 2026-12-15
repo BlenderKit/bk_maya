@@ -11,10 +11,9 @@ This module owns the local mirror of that state:
   * a listener list so the asset-bar UI can refresh badges when the set
     changes.
 
-The authoritative set is (re)loaded via :func:`refresh`, which asks the client
-to fetch the account's bookmarks; the result is delivered back through
-``client_lib.dispatch_tasks`` → :func:`on_bookmarks_loaded` on the GUI/poller
-thread.
+The authoritative set is (re)loaded via :func:`refresh`, which pages through a
+``bookmarks_rating:1`` search on the client; once every page has arrived the
+result is applied by :func:`on_bookmarks_loaded` on the GUI/poller thread.
 """
 
 from __future__ import annotations
@@ -117,15 +116,73 @@ def toggle(asset_id: str) -> bool:
 # ── Server sync ──────────────────────────────────────────────────────────────
 
 
+# Bookmarks are fetched as a ``bookmarks_rating:1`` search. The client's
+# ``ratings/get_bookmarks`` route returns only the API's first page (default
+# page size), so accounts with more bookmarks than that saw most of them as
+# "not bookmarked". Page through the plain search route instead, following
+# the API's ``next`` cursor until the whole set is loaded.
+_BOOKMARKS_PAGE_SIZE = 100
+_BOOKMARKS_MAX_PAGES = 50  # hard stop: 5000 bookmarks
+_refresh_generation = 0
+
+
+def _bookmarks_url() -> str:
+    from . import global_vars
+
+    return (
+        f"{global_vars.SERVER}/api/v1/search/?query=bookmarks_rating:1&page_size={_BOOKMARKS_PAGE_SIZE}&addon_type=maya"
+    )
+
+
 def refresh() -> None:
-    """Ask the client to (re)load the account's bookmarks (no-op if logged out)."""
+    """(Re)load the account's full bookmark set (no-op if logged out).
+
+    Pages through the search API on the client and replaces the local set
+    once every page has arrived (see :func:`on_bookmarks_loaded`). A newer
+    refresh supersedes one still in flight.
+    """
+    global _refresh_generation
     if not auth.is_logged_in():
         return
+    _refresh_generation += 1
+    _fetch_page(_bookmarks_url(), _refresh_generation, set(), 1)
+
+
+def _fetch_page(url: str, generation: int, collected: set[str], page: int) -> None:
+    from . import search as bk_search
+
+    def _on_result(result: dict) -> None:
+        if generation != _refresh_generation:
+            return  # superseded by a newer refresh
+        for asset in result.get("results") or []:
+            if isinstance(asset, dict) and asset.get("id"):
+                collected.add(asset["id"])
+        nxt = result.get("next") or ""
+        if nxt and page < _BOOKMARKS_MAX_PAGES:
+            _fetch_page(nxt, generation, collected, page + 1)
+            return
+        if nxt:
+            log.warning("Bookmarks: stopped after %d pages", page)
+        on_bookmarks_loaded(collected)
+
+    def _on_error(msg: str) -> None:
+        log.warning("Could not load bookmarks (page %d): %s", page, msg)
+
     try:
         client_lib.ensure_running()
-        client_lib.get_bookmarks(api_key=auth.get_api_key())
+        task_id = client_lib.asset_search(
+            urlquery=url,
+            tempdir=bk_search.get_tempdir("model"),
+            asset_type="model",
+            api_key=auth.get_api_key(),
+            page_size=_BOOKMARKS_PAGE_SIZE,
+            next_url=url if page > 1 else "",
+            get_next=page > 1,
+        )
     except Exception as exc:
         log.warning("Could not request bookmarks: %s", exc)
+        return
+    client_lib.search_registry.register(task_id, _on_result, _on_error)
 
 
 def on_bookmarks_loaded(ids: Iterable[str]) -> None:

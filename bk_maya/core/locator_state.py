@@ -50,24 +50,47 @@ def has_cancel_callback(node_name: str) -> bool:
     return node_name in cancel_registry
 
 
+# Screen-space offset (logical px, before Maya UI scaling) of the [X] cancel
+# badge from the projected asset-name anchor: centred just above the name.
+# Kept in screen space so the badge stays glued to the label regardless of
+# camera angle, zoom or asset size (a world-space offset drifted wildly).
+BADGE_OFFSET_PX = (0.0, 18.0)
+
+
 def gizmo_anchors(loc, bbox_min, bbox_max):
-    """Return world-space anchors for the gizmo's floating label + [X] badge.
+    """Return world-space anchors for the gizmo's floating name + status text.
 
-    Shared by the draw override (to place the text/badge) and the download
-    controller's click handler (to hit-test the badge), so both agree on
-    where the cancel button lives.
+    Shared by the draw override (to place the text and the [X] badge) and the
+    download controller's click handler (to hit-test the badge), so both agree
+    on where the cancel button lives. The badge itself sits at
+    :func:`badge_pixel_offset` from the projected name anchor.
 
-    Returns ``(name_anchor, status_anchor, badge_anchor)`` as ``(x, y, z)``
-    tuples in world space.
+    Returns ``(name_anchor, status_anchor)`` as ``(x, y, z)`` tuples in world
+    space.
     """
     cx, cy, cz = loc
     height = max(1e-3, bbox_max[1] - bbox_min[1])
-    width = max(1e-3, bbox_max[0] - bbox_min[0])
     top_y = bbox_max[1] + max(2.0, 0.05 * height)
     name_anchor = (cx, cy + top_y, cz)
     status_anchor = (cx, cy + top_y - max(1.5, 0.03 * height), cz)
-    badge_anchor = (cx + width * 0.5 + max(3.0, 0.12 * width), cy + top_y, cz)
-    return name_anchor, status_anchor, badge_anchor
+    return name_anchor, status_anchor
+
+
+def badge_pixel_offset() -> tuple[float, float]:
+    """Return the [X] badge offset from the name anchor in viewport pixels.
+
+    Viewport pixels have a bottom-left origin (``M3dView.worldToView`` and
+    ``MUIDrawManager.text2d``), so a positive y moves the badge up. Scaled by
+    Maya's UI scale so it tracks the text size on HiDPI displays.
+    """
+    dx, dy = BADGE_OFFSET_PX
+    try:
+        import maya.api.OpenMayaUI as omui2
+
+        scale = float(omui2.MQtUtil.dpiScale(1.0))
+    except Exception:
+        scale = 1.0
+    return dx * scale, dy * scale
 
 
 def set_label(node_name: str, *, name: str | None = None, status: str | None = None) -> None:
