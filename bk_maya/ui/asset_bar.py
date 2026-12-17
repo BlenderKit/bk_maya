@@ -24,6 +24,7 @@ import logging
 import os
 import threading
 import webbrowser
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import maya.cmds as cmds
@@ -52,6 +53,7 @@ from qtpy.QtWidgets import (
     QWidget,
 )
 
+from ..core import asset_collections as bk_collections
 from ..core import auth, client_lib
 from ..core import bookmarks as bk_bookmarks
 from ..core import categories as bk_categories
@@ -72,7 +74,11 @@ ASSET_TYPES = [
     ("scene", "Scenes"),
     ("hdr", "HDRIs"),
     ("printable", "Printables"),
+    (bk_collections.ASSET_TYPE, "Collections"),
 ]
+
+IMPORT_TYPES = tuple(t for t, _ in ASSET_TYPES if t != bk_collections.ASSET_TYPE)
+"""Asset types a collection's assets are searched in: the ones Maya can place."""
 
 # Assigned in _populate_workspace_control()
 _current_bar: AssetBarWidget | None = None
@@ -750,8 +756,7 @@ class AssetTile(QFrame):
         # so the report poller can deliver the file path.  If the file is
         # already on disk (cached from a prior search), pick it up now.
         if self._asset_id:
-            tempdir = bk_search.get_tempdir(asset.get("assetType") or "model")
-            cached = self._find_cached_thumb(tempdir, asset)
+            cached = self._find_cached_thumb_any(asset)
             if cached:
                 self._on_thumb_ready(cached)
             else:
@@ -934,10 +939,18 @@ class AssetTile(QFrame):
         """
         if self._thumb_path or self._is_placeholder or not self._asset:
             return
-        tempdir = bk_search.get_tempdir(self._asset.get("assetType") or "model")
-        cached = self._find_cached_thumb(tempdir, self._asset)
+        cached = self._find_cached_thumb_any(self._asset)
         if cached:
             self._on_thumb_ready(cached)
+
+    @classmethod
+    def _find_cached_thumb_any(cls, asset: dict[str, Any]) -> str:
+        """Look in the asset type's cache, then in the collection-search cache."""
+        for key in (asset.get("assetType") or "model", ",".join(IMPORT_TYPES)):
+            cached = cls._find_cached_thumb(bk_search.get_tempdir(key), asset)
+            if cached:
+                return cached
+        return ""
 
     @staticmethod
     def _find_cached_thumb(tempdir: str, asset: dict[str, Any]) -> str:
@@ -971,6 +984,112 @@ class AssetTile(QFrame):
             if os.path.exists(p):
                 return p
         return ""
+
+
+# ---------------------------------------------------------------------------
+# Collection tile
+# ---------------------------------------------------------------------------
+
+
+class _CoverBridge(QObject):
+    """Delivers collection covers downloaded on worker threads to the UI thread."""
+
+    cover_ready = Signal(str, str)  # (collection uuid, file path)
+
+
+_cover_bridge: _CoverBridge | None = None
+# A few downloads at a time, so a page of 50 collections does not open 50 threads.
+_cover_pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="bk_collection_cover")
+
+
+def _get_cover_bridge() -> _CoverBridge:
+    global _cover_bridge
+    if _cover_bridge is None:
+        _cover_bridge = _CoverBridge()
+    return _cover_bridge
+
+
+def _covers_dir() -> str:
+    return bk_search.get_tempdir(bk_collections.ASSET_TYPE)
+
+
+def _fetch_cover(uuid: str, api_key: str) -> None:
+    """Worker thread: download a collection cover and announce it."""
+    try:
+        path = bk_collections.fetch_cover(uuid, _covers_dir(), IMPORT_TYPES, api_key)
+    except Exception as exc:
+        log.warning("Collection cover download failed for %s: %s", uuid, exc)
+        return
+    if path:
+        try:
+            _get_cover_bridge().cover_ready.emit(uuid, path)
+        except RuntimeError:
+            pass  # the asset bar was closed meanwhile
+
+
+class CollectionTile(AssetTile):
+    """A collection in the Collections tab: click opens its assets."""
+
+    opened = Signal(dict)
+
+    def populate(self, asset: dict[str, Any]) -> None:
+        if not self._is_placeholder:
+            return
+        self._is_placeholder = False
+        self._asset = asset
+        self._asset_id = asset.get("id", "")
+        self._bookmark_id = ""  # asset bookmarks do not apply to collections
+        name = asset.get("name", "Untitled collection")
+        count = asset.get("itemCount", 0)
+        self._name.setText(f"{name[:24]} ({count})")
+        self._name.setStyleSheet("color: #dedede; font-size: 12px;")
+        self.setToolTip(bk_collections.tooltip(asset) + "\n\nClick to open · right-click to view on Blendkit")
+        price = bk_collections.price_label(asset)
+        if price:
+            self._set_badge_text(price, "#ffffff", "#9620d1")
+        if self._asset_id:
+            bridge = _get_cover_bridge()
+            bridge.cover_ready.connect(self._on_cover_ready)
+            _cover_pool.submit(_fetch_cover, self._asset_id, auth.get_api_key())
+
+    def _on_cover_ready(self, uuid: str, path: str) -> None:
+        if uuid == self._asset_id:
+            try:
+                self._on_thumb_ready(path)
+            except RuntimeError:
+                pass  # tile deleted
+
+    def _on_thumb_ready(self, path: str) -> None:
+        if not path or not os.path.exists(path):
+            return
+        self._thumb_path = path
+        self._apply_pix(path)
+
+    def _recheck_cached_thumb(self) -> None:
+        return
+
+    def refresh_bookmark_badge(self) -> None:
+        self._bookmark_badge.hide()
+
+    def contextMenuEvent(self, event) -> None:  # type: ignore[override]
+        if self._asset_id:
+            webbrowser.open(bk_collections.page_on_website(self._asset_id))
+        event.accept()
+
+    def mouseMoveEvent(self, event) -> None:  # type: ignore[override]
+        QFrame.mouseMoveEvent(self, event)  # collections are not dragged
+
+    def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
+        if (
+            event.button() == Qt.LeftButton
+            and not self._is_placeholder
+            and self._asset
+            and self._press_pos is not None
+            and (event.globalPos() - self._press_pos).manhattanLength() < 8
+        ):
+            self.opened.emit(self._asset)
+        self._press_pos = None
+        QFrame.mouseReleaseEvent(self, event)
 
 
 # ---------------------------------------------------------------------------
@@ -1013,15 +1132,28 @@ class _TileContainer(QWidget):
 class _ResultsBridge(QObject):
     results_ready = Signal(list, int, str)  # (results, total, next_url)
     error_occurred = Signal(str)
+    # (generation, collections, total, next_url) from a worker thread
+    collections_ready = Signal(int, list, int, str)
+    collections_failed = Signal(int, str)
 
 
 class AssetGrid(QWidget):
+    collection_opened = Signal(dict)
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
 
         self._bridge = _ResultsBridge()
         self._bridge.results_ready.connect(self._on_results)
         self._bridge.error_occurred.connect(self._on_error)
+        self._bridge.collections_ready.connect(self._on_collections)
+        self._bridge.collections_failed.connect(self._on_collections_failed)
+
+        # Collections tab: listing collections, or showing one's assets.
+        self._listing: bool = False
+        self._collection: dict[str, Any] | None = None
+        self._generation: int = 0
+        self._tile_cls: type[AssetTile] = AssetTile
 
         self._query: str = ""
         self._asset_type: str = "model"
@@ -1064,6 +1196,20 @@ class AssetGrid(QWidget):
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+
+        # Shown while a collection is open: its name and the way back.
+        self._collection_header = QWidget()
+        header_row = QHBoxLayout(self._collection_header)
+        header_row.setContentsMargins(6, 4, 6, 4)
+        self.back_to_collections_btn = QPushButton("◀ Collections")
+        self.back_to_collections_btn.setToolTip("Back to the list of collections")
+        header_row.addWidget(self.back_to_collections_btn)
+        self._collection_title = QLabel()
+        self._collection_title.setStyleSheet("color: #dedede; font-weight: bold;")
+        header_row.addWidget(self._collection_title, stretch=1)
+        self._collection_header.hide()
+        outer.addWidget(self._collection_header)
 
         self._stack = QStackedWidget()
         outer.addWidget(self._stack)
@@ -1140,6 +1286,12 @@ class AssetGrid(QWidget):
             return
         if not self._results:
             return
+        if self._listing:
+            if self._next_url:
+                self._loading = True
+                self._add_placeholders(min(PAGE_SIZE, self._total - len(self._results)))
+                self._fetch_collections(bk_collections.page_url(self._next_url))
+            return
         self._loading = True
         log.debug("Loading next page, offset=%d next_url=%r", len(self._results), self._next_url or "(none)")
         self._add_placeholders(PAGE_SIZE)
@@ -1173,10 +1325,16 @@ class AssetGrid(QWidget):
 
     # ── Placeholder management ────────────────────────────────────────────
 
+    def _new_tile(self, cell_w: int) -> AssetTile:
+        tile = self._tile_cls(cell_w, self._container)
+        if isinstance(tile, CollectionTile):
+            tile.opened.connect(self.collection_opened.emit)
+        return tile
+
     def _add_placeholders(self, count: int) -> None:
         tw = self._tile_w()
         for _ in range(count):
-            tile = AssetTile(tw, self._container)
+            tile = self._new_tile(tw)
             self._tiles.append(tile)
         self._container.reflow(self._tiles, self._cols, tw)
 
@@ -1213,6 +1371,13 @@ class AssetGrid(QWidget):
         geometry_nodes: bool = False,
         order: str = "",
     ) -> None:
+        self._generation += 1
+        self._listing = asset_type == bk_collections.ASSET_TYPE and self._collection is None
+        self._tile_cls = CollectionTile if self._listing else AssetTile
+        self._collection_header.setVisible(self._collection is not None)
+        if asset_type == bk_collections.ASSET_TYPE and not self._listing:
+            # Search the open collection's assets of every type Maya can place.
+            asset_type = ",".join(IMPORT_TYPES)
         self._query = query
         self._asset_type = asset_type
         self._order = order
@@ -1263,6 +1428,10 @@ class AssetGrid(QWidget):
             self._cols = self._cols_for_width(vw)
             self._last_vw = vw
 
+        if self._listing:
+            self._start_listing(query, my_assets_only, bookmarked_only)
+            return
+
         self._stack.setCurrentIndex(0)
         self._add_placeholders(PAGE_SIZE)
 
@@ -1295,10 +1464,71 @@ class AssetGrid(QWidget):
 
     def _search_extra_filters(self) -> dict[str, Any]:
         extra = dict(self._extra_filters)
+        if self._collection is not None:
+            extra.update(bk_collections.search_filters(self._collection["id"]))
+            return extra
         category = getattr(self, "_category", "")
         if category and "author_id" not in extra:
             extra["category_subtree"] = category
         return extra
+
+    # ── Collections ───────────────────────────────────────────────────────
+
+    def set_collection(self, collection: dict[str, Any] | None) -> None:
+        """Open a collection's assets (or go back to the list with ``None``).
+
+        Takes effect on the next ``start_search`` of the Collections tab.
+        """
+        self._collection = collection
+        self._collection_title.setText(collection.get("name", "") if collection else "")
+
+    @property
+    def open_collection(self) -> dict[str, Any] | None:
+        return self._collection
+
+    def _start_listing(self, query: str, my_assets_only: bool, bookmarked_only: bool) -> None:
+        bk_search.cancel()  # drop a pending asset search's results
+        scope = "bookmarked" if bookmarked_only else "mine" if my_assets_only else "all"
+        if scope != "all" and not auth.is_logged_in():
+            self._loading = False
+            self._set_status("Log in to see your collections.")
+            return
+        self._stack.setCurrentIndex(0)
+        self._add_placeholders(PAGE_SIZE)
+        self._fetch_collections(bk_collections.list_url(scope, query))
+
+    def _fetch_collections(self, url: str) -> None:
+        generation = self._generation
+        api_key = auth.get_api_key()
+        bridge = self._bridge
+
+        def run() -> None:
+            try:
+                results, total, next_url = bk_collections.fetch_listing(url, api_key)
+            except Exception as exc:
+                log.warning("Listing collections failed: %s", exc)
+                try:
+                    bridge.collections_failed.emit(generation, str(exc))
+                except RuntimeError:
+                    pass
+                return
+            try:
+                bridge.collections_ready.emit(generation, results, total, next_url)
+            except RuntimeError:
+                pass  # the asset bar was closed meanwhile
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def _on_collections(self, generation: int, results: list, total: int, next_url: str) -> None:
+        if generation != self._generation or not self._listing:
+            return  # a newer search replaced this listing
+        self._on_results(results, total, next_url)
+        if not self._results:
+            self._set_status("No collections found.")
+
+    def _on_collections_failed(self, generation: int, message: str) -> None:
+        if generation == self._generation:
+            self._on_error(message)
 
     def set_tile_size(self, size: int) -> None:
         self._last_vw = 0
@@ -1362,7 +1592,10 @@ class AssetGrid(QWidget):
         if not results:
             if not self._results:
                 self._clear_tiles()
-                self._set_status("No results found.")
+                if self._collection is not None and not self._query:
+                    self._set_status("This collection has no assets that can be used in Maya.")
+                else:
+                    self._set_status("No results found.")
             else:
                 self._trim_placeholders()
             return
@@ -1382,7 +1615,7 @@ class AssetGrid(QWidget):
                 self._tiles[self._next_fill].populate(asset)
                 self._next_fill += 1
             else:
-                tile = AssetTile(tw, self._container)
+                tile = self._new_tile(tw)
                 tile.populate(asset)
                 self._tiles.append(tile)
                 self._next_fill = len(self._tiles)
@@ -2259,6 +2492,8 @@ class AssetBarWidget(QWidget):
 
         self._grid = AssetGrid()
         self._grid.set_category(self._category.currentData() or "")
+        self._grid.collection_opened.connect(self._open_collection)
+        self._grid.back_to_collections_btn.clicked.connect(lambda: self._open_collection(None))
         layout.addWidget(self._grid, stretch=1)
 
         # Refresh a pending "My assets only" search once the profile id loads.
@@ -2437,7 +2672,17 @@ class AssetBarWidget(QWidget):
     def _on_search(self, query: str, asset_type: str) -> None:
         self._run_search(query, asset_type)
 
+    def _open_collection(self, collection: dict[str, Any] | None) -> None:
+        """Show a collection's assets, or with ``None`` the list of collections."""
+        self._grid.set_collection(collection)
+        self._search_bar.set_search("", bk_collections.ASSET_TYPE)
+        self._on_filters_changed()
+
     def _run_search(self, query: str, asset_type: str, *, record: bool = True) -> None:
+        # Leaving the Collections tab closes the open collection; searching
+        # in it keeps the collection and narrows its assets.
+        if asset_type != bk_collections.ASSET_TYPE:
+            self._grid.set_collection(None)
         # User-initiated search via the search bar clears any sticky filters
         # (such as the author filter set by "Search by author").
         if record:
@@ -2528,6 +2773,11 @@ class AssetBarWidget(QWidget):
             self._search_bar._input.clear()
         except Exception:
             pass
+        if self._search_bar.current_asset_type == bk_collections.ASSET_TYPE:
+            # Author searches list assets, not collections.
+            self._grid.set_collection(None)
+            self._search_bar.set_search("", "model")
+            self._sync_category_type("model")
         self._grid.set_extra_filters({"author_id": author_id})
         self._grid.start_search(
             "",
