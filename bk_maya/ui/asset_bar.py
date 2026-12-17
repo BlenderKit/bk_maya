@@ -28,8 +28,8 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import maya.cmds as cmds
-from qtpy.QtCore import QEvent, QObject, QPoint, Qt, QTimer, Signal
-from qtpy.QtGui import QColor, QCursor, QPixmap
+from qtpy.QtCore import QEvent, QObject, QPoint, QRectF, Qt, QTimer, Signal
+from qtpy.QtGui import QColor, QCursor, QFont, QPainter, QPixmap
 from qtpy.QtWidgets import (
     QApplication,
     QButtonGroup,
@@ -1027,6 +1027,37 @@ def _fetch_cover(uuid: str, api_key: str) -> None:
             pass  # the asset bar was closed meanwhile
 
 
+# Curled top-left page corner of collection tiles, as in the Blender add-on:
+# share of the tile it covers, and where the item count sits on the flap
+# (fractions of the corner image).
+COLLECTION_CORNER_SIZE = 0.46
+COLLECTION_CORNER_TEXT_CENTER = (0.2, 0.21)
+
+
+def paint_collection_corner(pix: QPixmap, count: int) -> QPixmap:
+    """Return *pix* with the curled corner and the item count in its top left."""
+    corner = bk_icons.icon("collection_corner")
+    if corner.isNull():
+        return pix
+    size = int(min(pix.width(), pix.height()) * COLLECTION_CORNER_SIZE)
+    out = QPixmap(pix)
+    painter = QPainter(out)
+    painter.setRenderHint(QPainter.Antialiasing)
+    painter.setRenderHint(QPainter.SmoothPixmapTransform)
+    painter.drawPixmap(0, 0, size, size, corner)
+    font = QFont(painter.font())
+    font.setBold(True)
+    font.setPixelSize(max(9, int(size * 0.2)))
+    painter.setFont(font)
+    painter.setPen(QColor("#ffffff"))
+    cx = size * COLLECTION_CORNER_TEXT_CENTER[0]
+    cy = size * COLLECTION_CORNER_TEXT_CENTER[1]
+    box = size * 0.4
+    painter.drawText(QRectF(cx - box / 2, cy - box / 2, box, box), Qt.AlignCenter, str(count))
+    painter.end()
+    return out
+
+
 class CollectionTile(AssetTile):
     """A collection in the Collections tab: click opens its assets."""
 
@@ -1040,13 +1071,14 @@ class CollectionTile(AssetTile):
         self._asset_id = asset.get("id", "")
         self._bookmark_id = ""  # asset bookmarks do not apply to collections
         name = asset.get("name", "Untitled collection")
-        count = asset.get("itemCount", 0)
-        self._name.setText(f"{name[:24]} ({count})")
+        self._name.setText(name[:30])
         self._name.setStyleSheet("color: #dedede; font-size: 12px;")
         self.setToolTip(bk_collections.tooltip(asset) + "\n\nClick to open · right-click to view on Blendkit")
+        # The top-left corner holds the item count; the price sits bottom centre.
         price = bk_collections.price_label(asset)
         if price:
             self._set_badge_text(price, "#ffffff", "#9620d1")
+            self._place_price()
         if self._asset_id:
             bridge = _get_cover_bridge()
             bridge.cover_ready.connect(self._on_cover_ready)
@@ -1064,6 +1096,30 @@ class CollectionTile(AssetTile):
             return
         self._thumb_path = path
         self._apply_pix(path)
+
+    def _apply_pix(self, path: str) -> None:
+        pix = QPixmap(path)
+        if pix.isNull():
+            return
+        pix = pix.scaled(self._thumb_sz, self._thumb_sz, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation)
+        if pix.width() != self._thumb_sz or pix.height() != self._thumb_sz:
+            pix = pix.copy(
+                (pix.width() - self._thumb_sz) // 2,
+                (pix.height() - self._thumb_sz) // 2,
+                self._thumb_sz,
+                self._thumb_sz,
+            )
+        # As in Blender, the corner shows once the cover is in.
+        self._thumb.setPixmap(paint_collection_corner(pix, int(self._asset.get("itemCount", 0) or 0)))
+
+    def _place_price(self) -> None:
+        badge = self._badge_text
+        badge.move((self._thumb_sz - badge.width()) // 2, self._thumb_sz - badge.height() - 4)
+
+    def resize_to(self, cell_w: int) -> None:
+        super().resize_to(cell_w)
+        if not self._badge_text.isHidden():
+            self._place_price()
 
     def _recheck_cached_thumb(self) -> None:
         return

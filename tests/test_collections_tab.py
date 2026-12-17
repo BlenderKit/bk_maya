@@ -76,7 +76,19 @@ class CollectionsTabTest(unittest.TestCase):
         self.assertIn("scope=all", self.fetch.call_args.args[0])
         tiles = self._populated_tiles()
         self.assertTrue(all(isinstance(tile, self.ui.CollectionTile) for tile in tiles))
-        self.assertEqual(tiles[0]._name.text(), "Sofas (3)")
+        self.assertEqual(tiles[0]._name.text(), "Sofas")
+        self.assertTrue(self.grid._collection_header.isHidden())
+
+    def test_cover_gets_the_curled_corner_with_the_count(self):
+        from qtpy.QtGui import QColor, QPixmap
+
+        cover = QPixmap(100, 100)
+        cover.fill(QColor("#ff0000"))
+        image = self.ui.paint_collection_corner(cover, 12).toImage()
+        # The flap (top-left) is grey paper, the rest stays the cover.
+        flap = QColor(image.pixel(3, 3))
+        self.assertLess(abs(flap.red() - flap.green()), 40)
+        self.assertEqual(QColor(image.pixel(80, 80)).name(), "#ff0000")
         self.assertTrue(self.grid._collection_header.isHidden())
 
     def test_opening_a_collection_searches_its_placeable_assets(self):
