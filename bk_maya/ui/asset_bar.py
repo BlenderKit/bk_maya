@@ -884,6 +884,14 @@ class AssetTile(QFrame):
         self._press_pos = None
         super().mouseReleaseEvent(event)
 
+    def mouseDoubleClickEvent(self, event) -> None:  # type: ignore[override]
+        # Qt turns the second press of a double-click into mousePressEvent, so
+        # without this the click would place the asset (or open it) twice.
+        if event.button() == Qt.LeftButton:
+            event.accept()
+            return
+        super().mouseDoubleClickEvent(event)
+
     def _open_detail(self) -> None:
         dlg = AssetDetailDialog(self._asset, parent=self.window(), thumb_path=self._thumb_path)
         dlg.setWindowModality(Qt.NonModal)
