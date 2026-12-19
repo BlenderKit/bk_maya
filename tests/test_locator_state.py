@@ -24,6 +24,7 @@ class _RegistryCase(unittest.TestCase):
         plc.proxor_registry.clear()
         plc.proxor_mesh_registry.clear()
         plc.label_registry.clear()
+        plc.proxor_arrow_registry.clear()
 
 
 class ProxorLinesRegistryTest(_RegistryCase):
@@ -53,6 +54,28 @@ class ProxorLinesRegistryTest(_RegistryCase):
     def test_clear_unknown_is_noop(self):
         """Clearing lines for a non-existent node should be a no-op, not raise."""
         plc.clear_proxor_lines("never-existed")  # must not raise
+
+
+class ProxorArrowTest(_RegistryCase):
+    """Tests for the arrow that shows where the front of the proxor is."""
+
+    def test_arrow_points_from_the_front_corners_to_a_tip(self):
+        """The arrow starts at the front (+Z) bottom corners and ends half the width ahead."""
+        plc.set_proxor_mesh("loc1", [(-2.0, 0.0, -1.0), (2.0, 5.0, 3.0), (0.0, 1.0, 0.0)])
+        tip = (0.0, 0.0, 5.0)
+        self.assertEqual(plc.get_proxor_arrow("loc1"), [((-2.0, 0.0, 3.0), tip), ((2.0, 0.0, 3.0), tip)])
+
+    def test_lines_are_used_without_a_mesh(self):
+        """A proxor with only lines has an arrow too."""
+        plc.set_proxor_lines("loc1", [[(0, 0, 0), (2, 1, 1)]])
+        plc.set_proxor_mesh("loc1", [])
+        self.assertEqual(plc.get_proxor_arrow("loc1")[0], ((0, 0, 1), (1.0, 0, 2.0)))
+
+    def test_arrow_goes_away_with_the_proxor(self):
+        """Clearing the proxor removes its arrow."""
+        plc.set_proxor_mesh("loc1", [(0, 0, 0), (1, 1, 1), (0, 1, 0)])
+        plc.clear_proxor_mesh("loc1")
+        self.assertEqual(plc.get_proxor_arrow("loc1"), [])
 
 
 class ProxorMeshRegistryTest(_RegistryCase):

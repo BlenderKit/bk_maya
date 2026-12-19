@@ -20,6 +20,7 @@
 from __future__ import annotations
 
 import argparse
+import importlib.util
 import json
 import os
 import re
@@ -110,6 +111,10 @@ def vendor_packages(
     label = python_version or "current interpreter"
     print(f"Vendoring {packages} into {lib_dir} (python {label}) ...")
 
+    # Virtual environments made by PDM come without pip.
+    if importlib.util.find_spec("pip") is None:
+        subprocess.run([sys.executable, "-m", "ensurepip"], check=True)
+
     with tempfile.TemporaryDirectory() as tmp:
         download_cmd = [
             sys.executable,
@@ -124,15 +129,19 @@ def vendor_packages(
         download_cmd += ["--dest", tmp, *packages]
         subprocess.run(download_cmd, check=True)
 
+        # The exit code is not enough: under the VS Code debugger a missing pip
+        # looks like success, and lib/ would be left empty.
+        wheels = sorted(name for name in os.listdir(tmp) if name.endswith(".whl"))
+        if len(wheels) < len(packages):
+            raise RuntimeError(f"pip downloaded {wheels or 'nothing'} instead of {packages}; {lib_dir} was not changed")
+
         # lib/ holds only vendored packages (git-ignored): start clean, once the
         # download succeeded, so packages dropped from VENDOR_PACKAGES do not
         # linger in builds.
         shutil.rmtree(lib_dir, ignore_errors=True)
         os.makedirs(lib_dir, exist_ok=True)
 
-        for whl_name in sorted(os.listdir(tmp)):
-            if not whl_name.endswith(".whl"):
-                continue
+        for whl_name in wheels:
             whl_path = os.path.join(tmp, whl_name)
             with zipfile.ZipFile(whl_path) as zf:
                 for member in zf.namelist():

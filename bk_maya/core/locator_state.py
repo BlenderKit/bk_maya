@@ -22,6 +22,10 @@ proxor_registry: dict[str, list] = {}
 # internal units). 3 consecutive verts = 1 triangle.
 proxor_mesh_registry: dict[str, list] = {}
 
+# Per-locator arrows on the floor, showing where the front of the proxor is
+# (two line segments, in the same space as the proxor).
+proxor_arrow_registry: dict[str, list] = {}
+
 # Per-locator labels ({"name": str, "status": str}).
 label_registry: dict[str, dict[str, str]] = {}
 
@@ -115,10 +119,12 @@ def set_proxor_lines(node_name: str, lines: list) -> None:
     if not node_name:
         return
     proxor_registry[node_name] = lines
+    _update_proxor_arrow(node_name)
 
 
 def clear_proxor_lines(node_name: str) -> None:
     proxor_registry.pop(node_name, None)
+    _update_proxor_arrow(node_name)
 
 
 def get_proxor_lines(node_name: str) -> list:
@@ -129,11 +135,34 @@ def set_proxor_mesh(node_name: str, verts: list) -> None:
     if not node_name:
         return
     proxor_mesh_registry[node_name] = verts
+    _update_proxor_arrow(node_name)
 
 
 def clear_proxor_mesh(node_name: str) -> None:
     proxor_mesh_registry.pop(node_name, None)
+    _update_proxor_arrow(node_name)
 
 
 def get_proxor_mesh(node_name: str) -> list:
     return proxor_mesh_registry.get(node_name) or []
+
+
+def _update_proxor_arrow(node_name: str) -> None:
+    """Fit the arrow to the proxor: from its front bottom corners to a tip.
+
+    Same shape as ``bk_proxor``'s ``prx_to_arrow_segments``. The front is +Z.
+    """
+    points = get_proxor_mesh(node_name) or [p for line in get_proxor_lines(node_name) for p in line]
+    if not points:
+        proxor_arrow_registry.pop(node_name, None)
+        return
+    left = min(p[0] for p in points)
+    right = max(p[0] for p in points)
+    floor = min(p[1] for p in points)
+    front = max(p[2] for p in points)
+    tip = ((left + right) / 2, floor, front + (right - left) / 2)
+    proxor_arrow_registry[node_name] = [((left, floor, front), tip), ((right, floor, front), tip)]
+
+
+def get_proxor_arrow(node_name: str) -> list:
+    return proxor_arrow_registry.get(node_name) or []

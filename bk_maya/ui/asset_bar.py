@@ -20,6 +20,7 @@ from filling the available width.
 
 from __future__ import annotations
 
+import html
 import logging
 import os
 import threading
@@ -28,27 +29,26 @@ from concurrent.futures import ThreadPoolExecutor
 from typing import Any
 
 import maya.cmds as cmds
-from qtpy.QtCore import QEvent, QObject, QPoint, QRectF, Qt, QTimer, Signal
-from qtpy.QtGui import QColor, QCursor, QFont, QPainter, QPixmap
+from qtpy.QtCore import QEvent, QObject, QPoint, QRectF, QSize, Qt, QTimer, Signal
+from qtpy.QtGui import QColor, QCursor, QFont, QIcon, QPainter, QPixmap
 from qtpy.QtWidgets import (
     QApplication,
     QButtonGroup,
     QCheckBox,
     QComboBox,
     QDialog,
-    QFormLayout,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QInputDialog,
     QLabel,
-    QLayout,
     QLineEdit,
-    QPlainTextEdit,
     QPushButton,
     QScrollArea,
     QSizePolicy,
     QSpinBox,
     QStackedWidget,
+    QTextEdit,
     QVBoxLayout,
     QWidget,
 )
@@ -61,6 +61,7 @@ from ..core import feedback as bk_feedback
 from ..core import icons as bk_icons
 from ..core import search as bk_search
 from ..core.prefs import prefs
+from .collections_popup import open_collections, preload
 
 log = logging.getLogger(__name__)
 
@@ -222,225 +223,307 @@ def _ensure_poller() -> _ReportPoller:
 # ---------------------------------------------------------------------------
 
 
+_CARD_STYLE = """
+QDialog { background: #1e1e1e; }
+QLabel { color: #dedede; }
+QLabel#title { font-size: 20px; font-weight: bold; }
+QLabel#section { font-size: 14px; font-weight: bold; }
+QLabel#muted { color: #9a9a9a; font-size: 12px; }
+QLabel#rating { color: #f5c33b; }
+QFrame#line { background: #383838; border: none; }
+QTextEdit { background: transparent; color: #dedede; border: none; }
+QLineEdit { background: #2a2a2a; color: #dedede; border: 1px solid #444;
+            border-radius: 3px; padding: 6px 8px; }
+QPushButton { background: #3a3a3a; color: #dedede; border: none;
+              border-radius: 4px; padding: 7px 14px; }
+QPushButton:hover { background: #4a4a4a; }
+QPushButton#link { background: transparent; color: #5aa9e6; padding: 0; text-align: left; }
+QPushButton#link:hover { color: #8cc8f5; }
+"""
+_CARD_WIDTH = 580
+_CARD_MARGIN = 18
+
+
+class _TextPane(QTextEdit):
+    """Read-only text as tall as its content, scrolling past *max_height*.
+
+    With *stretch* it also fills the spare height of a taller window.
+    """
+
+    def __init__(self, max_height: int, stretch: bool = False) -> None:
+        super().__init__()
+        self._max_height = max_height
+        self._stretch = stretch
+        self.setReadOnly(True)
+        self.setFrameShape(QFrame.NoFrame)
+        self.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.document().setDocumentMargin(0)
+
+    def fit(self, width: int = 0) -> None:
+        """Set the height from the text, wrapped at *width* if not laid out yet."""
+        if width:
+            self.document().setTextWidth(width)
+        height = min(self._max_height, int(self.document().size().height()) + 4)
+        self.setMinimumHeight(height)
+        if not self._stretch:
+            self.setMaximumHeight(height)
+
+    def sizeHint(self):
+        """Qt override: the window opens with the text at its smallest height."""
+        return QSize(super().sizeHint().width(), self.minimumHeight())
+
+    def resizeEvent(self, event) -> None:
+        """Qt override: text wraps differently at another width."""
+        super().resizeEvent(event)
+        self.fit()
+
+
+def _button(text: str, tooltip: str = "", name: str = "") -> QPushButton:
+    """Button for the asset card; Enter in a text field never presses it."""
+    button = QPushButton(text)
+    button.setObjectName(name)
+    button.setToolTip(tooltip)
+    button.setAutoDefault(False)
+    button.setCursor(Qt.PointingHandCursor)
+    return button
+
+
+def _label(text: str, name: str = "") -> QLabel:
+    label = QLabel(text)
+    label.setObjectName(name)
+    label.setTextFormat(Qt.PlainText)
+    label.setWordWrap(True)
+    return label
+
+
 class AssetDetailDialog(QDialog):
-    """Non-modal detail popup — shows asset metadata and thumbnail."""
+    """Non-modal asset card: what the asset is, actions, your rating, comments."""
 
     def __init__(self, asset: dict[str, Any], parent: QWidget | None = None, thumb_path: str = "") -> None:
         super().__init__(parent)
         self._asset = asset
-        self.setWindowTitle(asset.get("name", "Asset detail"))
-        self.setMinimumWidth(420)
-        self.setStyleSheet(
-            "QDialog { background: #1e1e1e; color: #dedede; }"
-            "QLabel  { color: #dedede; }"
-            "QTextEdit { background: #252525; color: #dedede; border: 1px solid #444; }"
-        )
+        self._version_id = str(asset.get("id") or "")
+        self._base_id = str(asset.get("assetBaseId") or "")
+        self._logged_in = auth.is_logged_in()
+        self.setWindowTitle("Asset details")
+        self.setStyleSheet(_CARD_STYLE)
+        self.setMinimumWidth(_CARD_WIDTH)
 
         root = QVBoxLayout(self)
-        root.setContentsMargins(12, 12, 12, 12)
-        root.setSpacing(8)
-        # Auto-fit the dialog to its content (eliminates empty vertical gaps).
-        root.setSizeConstraint(QLayout.SetMinimumSize)
-        self.setSizePolicy(QSizePolicy.Preferred, QSizePolicy.Preferred)
+        root.setContentsMargins(_CARD_MARGIN, _CARD_MARGIN, _CARD_MARGIN, _CARD_MARGIN)
+        root.setSpacing(12)
+        self._add_header(root, thumb_path)
+        self._add_actions(root)
+        self._add_description(root)
+        if self._logged_in and (self._version_id or self._base_id):
+            self._add_feedback(root)
+        if self._base_id:
+            self._add_comments(root)  # they take the spare height
+        else:
+            root.addStretch(1)
+        self._fit()
+        self._request_feedback()
 
-        # ── Header row: thumbnail + quick info ────────────────────────────
+    def _fit(self) -> None:
+        """Make the window as tall as its content at the current width."""
+        width = max(self.width(), _CARD_WIDTH) if self.isVisible() else _CARD_WIDTH
+        layout = self.layout()
+        layout.invalidate()
+        self.resize(width, layout.heightForWidth(width) if layout.hasHeightForWidth() else layout.sizeHint().height())
+
+    def _add_header(self, root: QVBoxLayout, thumb_path: str) -> None:
+        """Thumbnail with the name, author and key facts beside it."""
+        asset = self._asset
         header = QHBoxLayout()
-        header.setSpacing(12)
-
+        header.setSpacing(16)
         thumb_lbl = QLabel()
-        thumb_lbl.setFixedSize(128, 128)
+        thumb_lbl.setFixedSize(150, 150)
         thumb_lbl.setAlignment(Qt.AlignCenter)
         thumb_lbl.setStyleSheet("background: #2a2a2a; border-radius: 4px;")
-
-        asset_id = asset.get("assetBaseId") or asset.get("id", "")
-        tempdir = bk_search.get_tempdir(asset.get("assetType") or "model")
         # Prefer the thumbnail the tile already resolved; otherwise probe the
         # client's cache (basenames may be URL-encoded, e.g. "," → "%2C").
         pix = QPixmap(thumb_path) if thumb_path and os.path.exists(thumb_path) else QPixmap()
         if pix.isNull():
-            cached = AssetTile._find_cached_thumb(tempdir, asset)
+            cached = AssetTile._find_cached_thumb(bk_search.get_tempdir(asset.get("assetType") or "model"), asset)
             if cached:
                 pix = QPixmap(cached)
-        if not pix.isNull():
-            thumb_lbl.setPixmap(pix.scaled(128, 128, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
-        else:
-            thumb_lbl.setPixmap(bk_icons.notready_pixmap(128))
+        if pix.isNull():
+            pix = bk_icons.notready_pixmap(150)
+        thumb_lbl.setPixmap(pix.scaled(150, 150, Qt.KeepAspectRatioByExpanding, Qt.SmoothTransformation))
+        header.addWidget(thumb_lbl, 0, Qt.AlignTop)
 
-        header.addWidget(thumb_lbl)
-
-        info_layout = QFormLayout()
-        info_layout.setHorizontalSpacing(8)
-        info_layout.setVerticalSpacing(4)
-        info_layout.setLabelAlignment(Qt.AlignRight)
-
-        def _row(label: str, value: str) -> None:
-            lbl = QLabel(f"<b>{label}</b>")
-            val = QLabel(value or "—")
-            val.setWordWrap(True)
-            info_layout.addRow(lbl, val)
-
-        _row("Name", asset.get("name", ""))
-        author = asset.get("author", {}) or {}
+        info = QVBoxLayout()
+        info.setSpacing(6)
+        info.addWidget(_label(str(asset.get("name") or "Unnamed asset"), "title"))
+        author = asset.get("author") or {}
         author_name = author.get("fullName", "") or asset.get("authorUsername", "")
-        _row("Author", author_name)
-        _row("Type", (asset.get("assetType") or "").capitalize())
-        is_free = asset.get("isFree", False)
+        author_id = author.get("id")
+        if author_id:
+            link = _button(
+                f"by {author_name or 'this author'}".replace("&", "&&"), "Show more from this author", "link"
+            )
+            link.clicked.connect(lambda: self._trigger_author_search(int(author_id), author_name))
+            info.addWidget(link, 0, Qt.AlignLeft)
+        elif author_name:
+            info.addWidget(_label(f"by {author_name}", "muted"))
+
         price = asset.get("priceExVatFormatted") or asset.get("price")
-        _row("Price", "FREE" if is_free else (str(price) if price else "—"))
-        _row("License", _license_label(asset))
-        _row("Downloads", str(asset.get("downloadCount") or ""))
-
-        # Average rating (Blendkit returns ``ratingsAverage`` as dict
-        # ``{"quality": x, "working_hours": y}`` and ``ratingsCount`` similarly).
-        rat_avg = asset.get("ratingsAverage") or {}
-        rat_cnt = asset.get("ratingsCount") or {}
-        if isinstance(rat_avg, dict):  # noqa: SIM108
-            avg_q = rat_avg.get("quality")
-        else:
-            avg_q = rat_avg
-        cnt_q = rat_cnt.get("quality") if isinstance(rat_cnt, dict) else rat_cnt
-        if avg_q:
-            try:
-                avg_f = float(avg_q)
-                # Blendkit-maya uses a 1..10 scale (same as the Blendkit-blender addon).
-                filled = max(0, min(10, int(round(avg_f))))  # noqa: RUF046
-                stars = "★" * filled + "☆" * (10 - filled)
-                _row("Rating", f"<span style='color:#f5c33b'>{stars}</span>  {avg_f:.1f}  ({cnt_q or 0})")
-            except (TypeError, ValueError):
-                pass
-
-        # Licence icon next to label
-        lic_icon = _license_icon_pix(asset, 16)
-        if lic_icon and not lic_icon.isNull():
-            lic_row = QHBoxLayout()
-            lic_ico_lbl = QLabel()
-            lic_ico_lbl.setPixmap(lic_icon)
-            lic_row.addWidget(lic_ico_lbl)
-            lic_row.addWidget(QLabel(_license_label(asset)))
-            lic_row.addStretch()
-
-        header.addLayout(info_layout)
-        header.addStretch()
+        facts = [
+            (asset.get("assetType") or "").capitalize(),
+            "Free" if asset.get("isFree") else str(price or ""),
+            _license_label(asset) if asset.get("license") else "",
+        ]
+        if asset.get("downloadCount"):
+            facts.append(f"{asset['downloadCount']} downloads")
+        info.addSpacing(4)
+        info.addWidget(_label("  ·  ".join(fact for fact in facts if fact)))
+        info.addWidget(_label(_rating_text(asset), "rating" if _average_quality(asset) else "muted"))
+        info.addStretch()
+        header.addLayout(info, 1)
         root.addLayout(header)
 
-        # ── Description ────────────────────────────────────────────────────
-        desc = asset.get("description", "")
-        if desc:
-            root.addWidget(QLabel("<b>Description</b>"))
-            desc_lbl = QLabel(desc)
-            desc_lbl.setWordWrap(True)
-            desc_lbl.setTextInteractionFlags(Qt.TextSelectableByMouse | Qt.TextSelectableByKeyboard)
-            desc_lbl.setStyleSheet(
-                "QLabel { background: #252525; color: #dedede;          border: 1px solid #444; padding: 6px; }"
+    def _add_actions(self, root: QVBoxLayout) -> None:
+        """Bookmark, collections and the web page, in one row."""
+        row = QHBoxLayout()
+        row.setSpacing(8)
+        bookmark_id = self._version_id or self._base_id
+        if self._logged_in and bookmark_id:
+            bookmark = _button("")
+
+            def show_bookmark() -> None:
+                marked = bk_bookmarks.is_bookmarked(bookmark_id)
+                try:
+                    bookmark.setText("Bookmarked" if marked else "Bookmark")
+                    bookmark.setIcon(QIcon(bk_icons.icon("bookmark_full" if marked else "bookmark_empty", size=16)))
+                except RuntimeError:  # the card was closed
+                    bk_bookmarks.remove_listener(show_bookmark)
+
+            show_bookmark()
+            bookmark.clicked.connect(lambda: bk_bookmarks.toggle(bookmark_id))
+            bk_bookmarks.add_listener(show_bookmark)
+            self.finished.connect(lambda _result: bk_bookmarks.remove_listener(show_bookmark))
+            row.addWidget(bookmark)
+        if self._logged_in and self._base_id:
+            self._collect_btn = _button(
+                "Add to collection  ▾", "Add this asset to your collections, or remove it from them"
             )
-            desc_lbl.setSizePolicy(QSizePolicy.Expanding, QSizePolicy.MinimumExpanding)
-            desc_lbl.setMinimumWidth(380)
-            root.addWidget(desc_lbl)
+            self._collect_btn.clicked.connect(self._open_collections)
+            row.addWidget(self._collect_btn)
+            self._preload = preload(self._asset, self._collections_loaded)
+        row.addStretch()
+        slug = self._asset.get("slug") or self._base_id or self._version_id
+        if slug:
+            view_btn = _button("View on Blendkit.com")
+            view_btn.clicked.connect(lambda: webbrowser.open(f"https://www.blendkit.com/asset-gallery-detail/{slug}/"))
+            row.addWidget(view_btn)
+        root.addLayout(row)
 
-        # ── Tags ────────────────────────────────────────────────────────────
-        tags: list[str] = asset.get("tags") or []
+    def _open_collections(self) -> None:
+        popup = open_collections(self._asset, self._collect_btn)
+        popup.counted.connect(self._show_collection_count)
+
+    def _collections_loaded(self, entries: list[dict[str, Any]], _message: str) -> None:
+        self._show_collection_count(sum(entry["contains"] for entry in entries))
+
+    def _show_collection_count(self, count: int) -> None:
+        text = f"In {count} collection{'s' if count != 1 else ''}" if count else "Add to collection"
+        self._collect_btn.setText(f"{text}  ▾")
+
+    def _add_description(self, root: QVBoxLayout) -> None:
+        description = str(self._asset.get("description") or "").strip()
+        tags = [str(tag) for tag in self._asset.get("tags") or []]
+        if description or tags:
+            self._add_line(root)
+        if description:
+            pane = _TextPane(130)
+            pane.setPlainText(description)
+            pane.fit(_CARD_WIDTH - 2 * _CARD_MARGIN)
+            root.addWidget(pane)
         if tags:
-            tag_lbl = QLabel("<b>Tags:</b>  " + ", ".join(str(t) for t in tags[:20]))
-            tag_lbl.setWordWrap(True)
-            tag_lbl.setStyleSheet("color: #aaa; font-size: 11px;")
-            root.addWidget(tag_lbl)
+            root.addWidget(_label("Tags: " + ", ".join(tags[:20]), "muted"))
 
-        # ── Your rating (click stars to rate) ───────────────────────────────
-        self._version_id = str(asset.get("id") or "")
-        self._base_id = str(asset.get("assetBaseId") or "")
-        logged_in = auth.is_logged_in()
-        if asset_id and logged_in:
-            self._rate_status = QLabel("")
-            self._rate_status.setStyleSheet("color: #888; font-size: 11px;")
-            rate_row = QHBoxLayout()
-            rate_row.setSpacing(2)
-            rate_row.addWidget(QLabel("<b>Your rating:</b>"))
-            self._star_labels: list[QLabel] = []
-            for i in range(1, 11):
-                star = QLabel("☆")
-                star.setStyleSheet("QLabel { color: #f5c33b; font-size: 18px; padding: 0 1px; }")
-                star.setCursor(Qt.PointingHandCursor)
-                star.mousePressEvent = lambda ev, n=i: self._submit_rating(n)  # type: ignore[assignment]
-                self._star_labels.append(star)
-                rate_row.addWidget(star)
-            rate_row.addWidget(self._rate_status, 1)
-            root.addLayout(rate_row)
+    def _add_feedback(self, root: QVBoxLayout) -> None:
+        """The user's own rating, and the "did not use" report."""
+        self._add_line(root)
+        title_row = QHBoxLayout()
+        title_row.addWidget(_label("Your rating", "section"), 1)
+        didnt_use = _button("I didn't use this…", "Tell Blendkit you downloaded this asset but did not use it", "link")
+        didnt_use.clicked.connect(self._send_didnt_use)
+        title_row.addWidget(didnt_use)
+        root.addLayout(title_row)
 
-            # Complexity ("working hours") is rated for models, as in Blender.
-            if (asset.get("assetType") or "") == "model":
-                wh_row = QHBoxLayout()
-                wh_row.addWidget(QLabel("<b>Complexity:</b>"))
-                self._wh_combo = QComboBox()
-                self._wh_combo.addItem("Not rated", None)
-                for hours in bk_feedback.WORKING_HOURS_CHOICES:
-                    self._wh_combo.addItem(f"{hours:g} h", float(hours))
-                self._wh_combo.setToolTip("How many hours of work this asset would take to make")
-                self._wh_combo.activated.connect(self._submit_complexity)
-                wh_row.addWidget(self._wh_combo)
-                wh_row.addStretch()
-                root.addLayout(wh_row)
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(14)
+        grid.setVerticalSpacing(8)
+        grid.setColumnStretch(1, 1)
+        grid.addWidget(QLabel("Quality"), 0, 0)
+        stars = QHBoxLayout()
+        stars.setSpacing(0)
+        self._star_labels: list[QLabel] = []
+        for i in range(1, 11):
+            star = QLabel("☆")
+            star.setStyleSheet("QLabel { color: #f5c33b; font-size: 20px; padding: 0 2px; }")
+            star.setCursor(Qt.PointingHandCursor)
+            star.mousePressEvent = lambda ev, n=i: self._submit_rating(n)  # type: ignore[assignment]
+            self._star_labels.append(star)
+            stars.addWidget(star)
+        self._rate_status = _label("", "muted")
+        stars.addSpacing(10)
+        stars.addWidget(self._rate_status, 1)
+        grid.addLayout(stars, 0, 1)
 
-            didnt_use = QPushButton("I didn't use this…")
-            didnt_use.setToolTip("Tell Blendkit you downloaded this asset but did not use it")
-            didnt_use.clicked.connect(self._send_didnt_use)
-            feedback_row = QHBoxLayout()
-            feedback_row.addWidget(didnt_use)
-            feedback_row.addStretch()
-            root.addLayout(feedback_row)
+        # Complexity ("working hours") is rated for models, as in Blender.
+        if (self._asset.get("assetType") or "") == "model":
+            grid.addWidget(QLabel("Complexity"), 1, 0)
+            self._wh_combo = QComboBox()
+            self._wh_combo.addItem("Not rated", None)
+            for hours in bk_feedback.WORKING_HOURS_CHOICES:
+                self._wh_combo.addItem(f"{hours:g} h", float(hours))
+            self._wh_combo.setToolTip("How many hours of work this asset would take to make")
+            self._wh_combo.activated.connect(self._submit_complexity)
+            grid.addWidget(self._wh_combo, 1, 1, Qt.AlignLeft)
+        root.addLayout(grid)
 
-        # ── Comments ────────────────────────────────────────────────────────
-        if self._base_id:
-            root.addWidget(QLabel("<b>Comments</b>"))
-            self._comments_view = QPlainTextEdit()
-            self._comments_view.setReadOnly(True)
-            self._comments_view.setPlaceholderText("Loading comments…")
-            self._comments_view.setMaximumHeight(140)
-            root.addWidget(self._comments_view)
-            if logged_in:
-                post_row = QHBoxLayout()
-                self._comment_input = QLineEdit()
-                self._comment_input.setPlaceholderText("Write a comment…")
-                self._comment_input.returnPressed.connect(self._post_comment)
-                post_row.addWidget(self._comment_input, 1)
-                post_btn = QPushButton("Post")
-                post_btn.clicked.connect(self._post_comment)
-                post_row.addWidget(post_btn)
-                root.addLayout(post_row)
+    def _add_comments(self, root: QVBoxLayout) -> None:
+        self._add_line(root)
+        self._comments_title = _label("Comments", "section")
+        root.addWidget(self._comments_title)
+        self._comments_view = _TextPane(160, stretch=True)
+        self._comments_view.setPlainText("Loading comments…")
+        self._comments_view.fit(_CARD_WIDTH - 2 * _CARD_MARGIN)
+        root.addWidget(self._comments_view, 1)
+        if self._logged_in:
+            post_row = QHBoxLayout()
+            self._comment_input = QLineEdit()
+            self._comment_input.setPlaceholderText("Write a comment…")
+            self._comment_input.returnPressed.connect(self._post_comment)
+            post_row.addWidget(self._comment_input, 1)
+            post_btn = _button("Post")
+            post_btn.clicked.connect(self._post_comment)
+            post_row.addWidget(post_btn)
+            root.addLayout(post_row)
 
+    @staticmethod
+    def _add_line(root: QVBoxLayout) -> None:
+        line = QFrame()
+        line.setObjectName("line")
+        line.setFixedHeight(1)
+        root.addWidget(line)
+
+    def _request_feedback(self) -> None:
         bk_feedback.add_listener(self._on_feedback)
         self.finished.connect(lambda _result: bk_feedback.remove_listener(self._on_feedback))
         self.destroyed.connect(lambda *_: bk_feedback.remove_listener(self._on_feedback))
         try:
-            if self._version_id and logged_in:
+            if self._version_id and self._logged_in:
                 self._apply_my_ratings()
                 bk_feedback.request_rating(self._version_id)
             if self._base_id:
                 bk_feedback.request_comments(self._base_id)
-            if logged_in:
+            if self._logged_in:
                 bk_feedback.request_not_used_reasons()
         except Exception as exc:
             log.debug("Could not request asset feedback: %s", exc)
-
-        # ── Action buttons ─────────────────────────────────────────────────
-        btn_row = QHBoxLayout()
-        btn_row.addStretch()
-
-        author_id = author.get("id")
-        if author_id:
-            author_btn = QPushButton(f"More by {author_name or 'this author'}")
-            author_btn.clicked.connect(lambda: self._trigger_author_search(int(author_id), author_name))
-            btn_row.addWidget(author_btn)
-
-        slug = asset.get("slug", "") or asset_id
-        if slug:
-            view_btn = QPushButton("View on Blendkit.com")
-            view_btn.clicked.connect(lambda: webbrowser.open(f"https://www.blendkit.com/asset-gallery-detail/{slug}/"))
-            btn_row.addWidget(view_btn)
-
-        close_btn = QPushButton("Close")
-        close_btn.clicked.connect(self.accept)
-        btn_row.addWidget(close_btn)
-        root.addLayout(btn_row)
 
     # ── Rating + author-search helpers ──────────────────────────────────────
 
@@ -492,20 +575,29 @@ class AssetDetailDialog(QDialog):
         if view is None:
             return
         rows = bk_feedback.comments.get(self._base_id) or []
-        lines = []
+        blocks = []
         for row in rows:
-            who = str(row.get("userName") or row.get("user_name") or "Anonymous")
-            text = str(row.get("comment") or "").strip()
-            when = str(row.get("submitDate") or row.get("submit_date") or "")[:10]
-            prefix = "    ↳ " * int(row.get("level") or 0)
-            lines.append(f"{prefix}{who} ({when}): {text}" if when else f"{prefix}{who}: {text}")
-        view.setPlainText("\n".join(lines) if lines else "No comments yet.")
+            who = html.escape(str(row.get("userName") or row.get("user_name") or "Anonymous"))
+            text = html.escape(str(row.get("comment") or "").strip()).replace("\n", "<br>")
+            when = html.escape(str(row.get("submitDate") or row.get("submit_date") or "")[:10])
+            indent = 20 * int(row.get("level") or 0)  # replies
+            blocks.append(
+                f'<p style="margin: 0 0 8px {indent}px"><b>{who}</b>'
+                f'&nbsp; <span style="color: #9a9a9a">{when}</span><br>{text}</p>'
+            )
+        self._comments_title.setText(f"Comments ({len(rows)})" if rows else "Comments")
+        view.setHtml("".join(blocks) or '<span style="color: #9a9a9a">No comments yet.</span>')
+        view.fit()
+        self._fit()
+        if self.isVisible():
+            self._keep_on_screen()
 
     def _post_comment(self) -> None:
         try:
             bk_feedback.post_comment(self._base_id, self._comment_input.text())
         except Exception as exc:
-            self._comments_view.appendPlainText(f"⚠ {exc}")
+            self._comments_view.append(html.escape(f"⚠ {exc}"))
+            self._comments_view.fit()
             return
         self._comment_input.clear()
 
@@ -541,19 +633,19 @@ class AssetDetailDialog(QDialog):
 
     def show_near_cursor(self) -> None:
         """Show dialog near the current cursor, clamped to screen."""
-        from qtpy.QtWidgets import QApplication
-
-        pos = QCursor.pos()
-        screen = QApplication.screenAt(pos)
-        self.adjustSize()
-        x = pos.x() + 12
-        y = pos.y() + 12
-        if screen:
-            geo = screen.availableGeometry()
-            x = min(x, geo.right() - self.width() - 4)
-            y = min(y, geo.bottom() - self.height() - 4)
-        self.move(x, y)
+        self.move(QCursor.pos() + QPoint(12, 12))
+        self._keep_on_screen()
         self.show()
+
+    def _keep_on_screen(self) -> None:
+        screen = QApplication.screenAt(self.pos()) or QApplication.screenAt(QCursor.pos())
+        if screen is None:
+            return
+        area = screen.availableGeometry()
+        # 36 px for the title bar, which is not part of the window's size.
+        x = max(area.left(), min(self.x(), area.right() - self.width() - 4))
+        y = max(area.top(), min(self.y(), area.bottom() - self.height() - 36))
+        self.move(x, y)
 
 
 # ---------------------------------------------------------------------------
@@ -562,6 +654,27 @@ class AssetDetailDialog(QDialog):
 
 _BADGE_SIZE = 20
 _DRAG_THRESHOLD = 8  # px manhattan distance before drag-to-place starts
+
+
+def _average_quality(asset: dict[str, Any]) -> float:
+    """Average quality on Blendkit's 1-10 scale; 0 when nobody rated the asset."""
+    average = asset.get("ratingsAverage") or 0
+    if isinstance(average, dict):  # {"quality": x, "working_hours": y}
+        average = average.get("quality") or 0
+    try:
+        return float(average)
+    except (TypeError, ValueError):
+        return 0.0
+
+
+def _rating_text(asset: dict[str, Any]) -> str:
+    quality = _average_quality(asset)
+    if not quality:
+        return "Not rated yet"
+    count = asset.get("ratingsCount") or 0
+    if isinstance(count, dict):
+        count = count.get("quality") or 0
+    return f"★ {quality:.1f} / 10   ({count} rating{'s' if count != 1 else ''})"
 
 
 def _license_label(asset: dict[str, Any]) -> str:
