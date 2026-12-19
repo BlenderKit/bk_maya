@@ -12,6 +12,8 @@
 ## What you can do
 
 - Search the Blendkit library, narrow it to a category, and filter or order the results.
+- Browse asset collections in the **Collections** tab (all, your own, or bookmarked
+  with the filters) and open one to place its models, materials, and HDRIs.
 - Sign in (or sign up) with your Blendkit account and use your available assets;
   a login made in the Blender add-on is shared with Maya.
 - Drag models, materials, and HDRIs into Maya; locked assets display a padlock.

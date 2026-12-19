@@ -102,8 +102,13 @@ class SearchHistory:
 # ── tempdir per asset type (mirrors Blender's ``get_temp_dir``) ──────────────
 
 
+COLLECTION_ASSETS = "collection_assets"
+"""Thumbnail cache of searches over several asset types (a collection's assets)."""
+
+
 def _tempdir_for(asset_type: str) -> str:
-    base = os.path.join(_prefs_mod.prefs.global_dir_resolved(), f"{asset_type}_search")
+    key = COLLECTION_ASSETS if "," in asset_type else asset_type
+    base = os.path.join(_prefs_mod.prefs.global_dir_resolved(), f"{key}_search")
     os.makedirs(base, exist_ok=True)
     return base
 

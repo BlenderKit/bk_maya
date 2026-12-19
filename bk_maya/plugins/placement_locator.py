@@ -9,6 +9,7 @@ Visual elements
    falling back to the Y=0 floor, red when no surface.
 *  Optional proxor wireframe - yellow line segments transformed by location +
    Y-rotation.
+*  Orientation arrow on the floor, pointing to the front of the asset.
 *  Screen-space hint text in the bottom centre (Wheel: rotate, etc.).
 
 The locator is a *transient* node: created lazily when the drag session starts
@@ -520,6 +521,7 @@ class BkPlacementDrawOverride(omr2.MPxDrawOverride):
             node_name = ""
         proxor_lines = _state.get_proxor_lines(node_name)
         proxor_mesh = _state.get_proxor_mesh(node_name)
+        proxor_arrow = _state.get_proxor_arrow(node_name)
         label_entry = _state.get_label(node_name)
 
         # Compose snap dict for drawing
@@ -535,6 +537,7 @@ class BkPlacementDrawOverride(omr2.MPxDrawOverride):
             "surface_normal": surface_normal,
             "proxor_lines": proxor_lines,
             "proxor_mesh": proxor_mesh,
+            "proxor_arrow": proxor_arrow,
             "label_name": label_entry.get("name", ""),
             "label_status": label_entry.get("status", ""),
             "node_name": node_name,
@@ -628,6 +631,15 @@ class BkPlacementDrawOverride(omr2.MPxDrawOverride):
                 bbox_max[1] - bbox_min[1],
                 dl_prog if downloading else 1.0,
                 downloading,
+            )
+
+        # ── Orientation arrow of the proxor ─────────────────────────────
+        drawManager.setColor(om2.MColor((*_PROXOR_HOLO_RGB, 1.0)))
+        drawManager.setLineWidth(3.0)
+        for start, end in snap.get("proxor_arrow") or []:
+            drawManager.line(
+                om2.MPoint(*_local_to_world(start, loc, rot_y, nrm)),
+                om2.MPoint(*_local_to_world(end, loc, rot_y, nrm)),
             )
 
         # ── Proxor wireframe (optional) ─────────────────────────────────
