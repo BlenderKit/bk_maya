@@ -176,8 +176,9 @@ def build_search_url(
     """
     if next_url:
         return next_url
-    if asset_type not in ASSET_TYPES:
-        raise ValueError(f"asset_type must be one of {ASSET_TYPES}")
+    # A comma-separated list searches several types at once (collections).
+    if not asset_type or any(t not in ASSET_TYPES for t in asset_type.split(",")):
+        raise ValueError(f"asset_type must be one or more of {ASSET_TYPES}")
 
     free_first = False
     filter_params: dict[str, Any] = {}
