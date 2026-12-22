@@ -545,11 +545,13 @@ class _DownloadController:
         # verification on macOS.  Pass the client's base URL + identifiers so
         # bg_download.py can call the blocking download wrappers.
         client_base_url = ""
+        client_token_paths: list[str] = []
         try:
             from . import client_lib
 
-            client_lib.ensure_running()
+            port = client_lib.ensure_running()
             client_base_url = client_lib.get_base_url()
+            client_token_paths = client_lib.token_paths(port)
         except Exception as exc:
             log.warning("[BK download] could not reach Go client: %s", exc)
 
@@ -561,6 +563,7 @@ class _DownloadController:
             "api_key": auth.get_api_key(),
             "work_dir": self.work_dir,
             "client_base_url": client_base_url,
+            "client_token_paths": client_token_paths,
             "app_id": _client_app_id(),
             "addon_version": _client_addon_version(),
             "platform_version": platform.platform(),

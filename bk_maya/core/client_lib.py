@@ -15,7 +15,7 @@ This module owns:
   * launching / probing the client process,
   * port discovery,
   * the ``/blender/asset_search`` POST,
-  * the ``/report`` GET poll,
+  * the ``/report`` poll,
   * a task-id → callback registry used by ``ui.asset_bar`` to deliver
     search results and thumbnail paths back to the GUI thread.
 """
@@ -466,6 +466,37 @@ def poll_interval_ms(idle_polls: int) -> int:
     return IDLE_POLL_MS if idle_polls >= IDLE_AFTER_POLLS else ACTIVE_POLL_MS
 
 
+TOKEN_HEADER = "Blendkit-Client-Token"  # noqa: S105
+
+
+def token_paths(port: str | int | None) -> list[str]:
+    """Files in which the Client on *port* may store its token, in the order to try.
+
+    Mirrors ``tokenFilePaths`` in bk_client/client/access_token.go.
+    """
+    if sys.platform == "win32":
+        data_dir = os.environ.get("LOCALAPPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Local")
+        temp_dir = os.environ.get("TEMP")
+    else:
+        data_dir = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
+        temp_dir = os.environ.get("TMPDIR" if sys.platform == "darwin" else "XDG_RUNTIME_DIR")
+    return [os.path.join(d, "blendkit_client", "tokens", str(port)) for d in (data_dir, temp_dir) if d]
+
+
+def token_headers(port: str | int | None) -> dict[str, str]:
+    """Header with which the Client on *port* accepts requests.
+
+    The token changes when the Client restarts, so it is read for each request.
+    """
+    for path in token_paths(port):
+        try:
+            with open(path, encoding="utf-8") as file:
+                return {TOKEN_HEADER: file.read()}
+        except OSError:
+            continue
+    return {}
+
+
 def _http_request(
     method: str,
     url: str,
@@ -476,12 +507,12 @@ def _http_request(
 ) -> Any:
     """Minimal JSON-in / JSON-out HTTP call. Returns parsed JSON or None."""
     data = None
-    headers = {"Accept": "application/json"}
+    headers = {"Accept": "application/json", **token_headers(urllib.parse.urlsplit(url).port)}
     if body is not None:
         data = json.dumps(body).encode("utf-8")
         headers["Content-Type"] = "application/json"
 
-    if method == "POST":
+    if method == "POST" and not url.endswith("/report"):
         global _activity
         _activity = True
     req = urllib.request.Request(url, data=data, headers=headers, method=method)
@@ -500,7 +531,7 @@ def _ping(port: str) -> bool:
     """True if a client is responsive on *port*."""
     try:
         _http_request(
-            "GET",
+            "POST",
             f"http://127.0.0.1:{port}/{_api_version()}/report",
             body=_minimal_report_data(),
             connect_timeout=POLL_CONNECT_TIMEOUT,
@@ -698,7 +729,7 @@ def shutdown() -> None:
     """
     global _process
     try:
-        _http_request("GET", f"{get_base_url()}/shutdown", body=_minimal_report_data())
+        _http_request("POST", f"{get_base_url()}/shutdown", body=_minimal_report_data())
     except Exception as exc:
         log.debug("Client shutdown request failed: %s", exc)
     with _state_lock:
@@ -814,14 +845,14 @@ def refresh_token(refresh_token_str: str, old_api_key: str = "") -> None:
     """
     body = _minimal_report_data(api_key=old_api_key)
     body["refresh_token"] = refresh_token_str
-    _http_request("GET", f"{get_base_url()}/refresh_token", body=body)
+    _http_request("POST", f"{get_base_url()}/refresh_token", body=body)
 
 
 def oauth2_logout(refresh_token_str: str, api_key: str = "") -> None:
     """Revoke tokens on the server via the client."""
     body = _minimal_report_data(api_key=api_key)
     body["refresh_token"] = refresh_token_str
-    _http_request("GET", f"{get_base_url()}/oauth2/logout", body=body)
+    _http_request("POST", f"{get_base_url()}/oauth2/logout", body=body)
 
 
 def get_user_profile(api_key: str = "") -> None:
@@ -831,7 +862,7 @@ def get_user_profile(api_key: str = "") -> None:
     the result back on ``/report`` as a ``profiles/get_user_profile`` task.
     """
     body = _minimal_report_data(api_key=api_key)
-    _http_request("GET", f"{get_base_url()}/profiles/get_user_profile", body=body)
+    _http_request("POST", f"{get_base_url()}/profiles/get_user_profile", body=body)
 
 
 # ── Ratings / bookmarks ──────────────────────────────────────────────────────
@@ -864,7 +895,7 @@ def get_bookmarks(api_key: str = "") -> None:
     ``result`` is a search-results dict (a ``results`` list of assets).
     """
     body = _minimal_report_data(api_key=api_key)
-    _http_request("GET", f"{get_base_url()}/ratings/get_bookmarks", body=body)
+    _http_request("POST", f"{get_base_url()}/ratings/get_bookmarks", body=body)
 
 
 def post(path: str, body: dict[str, Any] | None = None, api_key: str = "") -> None:
@@ -1009,7 +1040,7 @@ def get_reports(api_key: str = "") -> list[dict[str, Any]]:
     url = f"{get_base_url()}/report"
     try:
         resp = _http_request(
-            "GET",
+            "POST",
             url,
             body=_minimal_report_data(api_key),
             connect_timeout=POLL_CONNECT_TIMEOUT,
