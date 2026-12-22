@@ -164,7 +164,20 @@ def _is_bk_api_url(url: str) -> bool:
     return host in _BK_API_HOSTS
 
 
-def _client_post(base_url: str, path: str, payload: dict, *, timeout: int = 120) -> str:
+def _client_headers(token_paths: list[str]) -> dict[str, str]:
+    """Headers for the Go client, with its token from the first existing file."""
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    for path in token_paths:
+        try:
+            with open(path, encoding="utf-8") as file:
+                headers["Blendkit-Client-Token"] = file.read()
+                break
+        except OSError:
+            continue
+    return headers
+
+
+def _client_post(base_url: str, path: str, payload: dict, *, token_paths: list[str], timeout: int = 120) -> str:
     """POST *payload* as JSON to the local Blendkit Go client over loopback.
 
     The Go client performs the real external HTTPS request on our behalf, so
@@ -177,7 +190,7 @@ def _client_post(base_url: str, path: str, payload: dict, *, timeout: int = 120)
     req = urllib.request.Request(
         full,
         data=data,
-        headers={"Content-Type": "application/json", "Accept": "application/json"},
+        headers=_client_headers(token_paths),
         method="POST",
     )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
@@ -194,6 +207,7 @@ def resolve_signed_url_via_client(
     addon_version: str,
     platform_version: str,
     scene_uuid: str,
+    token_paths: list[str],
 ) -> str:
     """Resolve a signed CDN URL through the Go client's blocking wrapper.
 
@@ -222,7 +236,7 @@ def resolve_signed_url_via_client(
         },
     }
     log_line(f"resolve_signed_url_via_client: resolution={resolution}")
-    raw = _client_post(base_url, "/wrappers/get_download_url", payload, timeout=60)
+    raw = _client_post(base_url, "/wrappers/get_download_url", payload, token_paths=token_paths, timeout=60)
     try:
         body = json.loads(raw)
     except json.JSONDecodeError as exc:
@@ -236,7 +250,7 @@ def resolve_signed_url_via_client(
     return signed
 
 
-def download_file_via_client(base_url: str, url: str, dest_path: str, *, app_id: int) -> None:
+def download_file_via_client(base_url: str, url: str, dest_path: str, *, app_id: int, token_paths: list[str]) -> None:
     """Download *url* to *dest_path* via the Go client's blocking wrapper.
 
     The signed CDN URL carries its own auth token, so we pass an empty API key
@@ -247,7 +261,7 @@ def download_file_via_client(base_url: str, url: str, dest_path: str, *, app_id:
     status("Downloading")
     payload = {"app_id": app_id, "api_key": "", "url": url, "filepath": dest_path}
     log_line(f"download_file_via_client: GET {url[:160]}… → {dest_path}")
-    _client_post(base_url, "/wrappers/blocking_file_download", payload, timeout=900)
+    _client_post(base_url, "/wrappers/blocking_file_download", payload, token_paths=token_paths, timeout=900)
     progress(0.70, "Downloaded")
 
 
@@ -490,6 +504,7 @@ def main() -> int:
     # Networking goes through the local Blendkit Go client over loopback;
     # direct HTTPS from Blender fails SSL verification on macOS.
     client_base_url = args.get("client_base_url") or ""
+    client_token_paths = args.get("client_token_paths") or []
     app_id = int(args.get("app_id") or 0)
     addon_version = args.get("addon_version") or "0.0.0"
     platform_version = args.get("platform_version") or ""
@@ -517,13 +532,16 @@ def main() -> int:
                     addon_version=addon_version,
                     platform_version=platform_version,
                     scene_uuid=scene_uuid,
+                    token_paths=client_token_paths,
                 )
             except Exception as exc:
                 error(f"signed URL request failed: {exc}")
                 traceback.print_exc(file=sys.stdout)
                 return 1
             try:
-                download_file_via_client(client_base_url, signed_url, blend_path, app_id=app_id)
+                download_file_via_client(
+                    client_base_url, signed_url, blend_path, app_id=app_id, token_paths=client_token_paths
+                )
             except Exception as exc:
                 error(f"download failed: {exc}")
                 traceback.print_exc(file=sys.stdout)

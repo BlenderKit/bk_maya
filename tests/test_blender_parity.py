@@ -58,6 +58,25 @@ class PollingTest(unittest.TestCase):
         self.assertTrue(client_lib.consume_activity())
         self.assertFalse(client_lib.consume_activity())
 
+    def test_requests_carry_token_of_the_client(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(client_lib.urllib.request, "urlopen") as urlopen,
+            patch.object(
+                client_lib, "token_paths", lambda port: [os.path.join(directory, f"{name}{port}") for name in "ab"]
+            ),
+        ):
+            urlopen.return_value.__enter__.return_value.read.return_value = b""
+            client_lib.consume_activity()
+            for name, token in ((None, None), ("b", "fallback"), ("a", "new")):
+                if name:
+                    with open(os.path.join(directory, f"{name}1234"), "w", encoding="utf-8") as file:
+                        file.write(token)
+                client_lib._http_request("POST", "http://127.0.0.1:1234/v1.14/report", body={})
+                request = urlopen.call_args.args[0]
+                self.assertEqual(request.get_header(client_lib.TOKEN_HEADER.capitalize()), token)
+        self.assertFalse(client_lib.consume_activity())  # Polling reports is not an activity.
+
     def test_post_merges_report_data(self):
         with patch.object(client_lib, "_http_request") as request:
             client_lib.get_comments("base-1", "key")
