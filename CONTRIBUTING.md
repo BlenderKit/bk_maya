@@ -132,12 +132,13 @@ python bk_maya/dev.py build --install-at /path/to/maya/modules --clean-dir ~/ble
 
 ## Releasing
 
-Before release bump `BASE_VERSION` (`major.minor`) in `bk_maya/_version.py` —
-the timestamped patch and channel are generated automatically at build time.
+The version is generated at build time: each stable release raises the minor
+version of the last stable tag (`v1.0.…` → `v1.1.…`), alphas carry the number of
+the upcoming release, and the patch is a timestamp. Only to start a new major
+line, set `BASE_VERSION` in `bk_maya/_version.py` and merge it into `main`.
 The Go client version is managed in its own repository (the `bk_client`
 submodule, `bk_client/client/VERSION`) — releases pick up the newest client
-binaries available there automatically. Make sure the bump is merged into
-`main`.
+binaries available there automatically.
 
 Releases run through `python bk_maya/dev.py release`, which downloads the
 *signed* `bk_client.zip` from the `bk_client` GitHub releases (or unpacks a

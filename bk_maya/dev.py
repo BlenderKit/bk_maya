@@ -500,15 +500,30 @@ def read_base_version() -> str:
     return match.group(1)
 
 
+def next_release_base() -> str:
+    """Return ``major.minor`` of the upcoming release.
+
+    That is one minor after the newest stable release tag, or ``BASE_VERSION``
+    if that is higher. Needs the git tags, so a shallow clone is not enough.
+    """
+    tags = subprocess.run(["git", "tag", "--list", "v*"], capture_output=True, text=True, check=True).stdout
+    released = [(int(major), int(minor)) for major, minor in re.findall(r"^v(\d+)\.(\d+)\.\d{10}$", tags, re.MULTILINE)]
+    major, minor = max(released, default=(0, -1))
+    base_major, base_minor = map(int, read_base_version().split("."))
+    major, minor = max((major, minor + 1), (base_major, base_minor))
+    return f"{major}.{minor}"
+
+
 def compute_version(channel: str, explicit: str | None = None) -> str:
     """Return the full version string for this build.
 
     Scheme: ``major.minor.YYMMDDHHmm`` with a ``-alpha`` suffix on the alpha
-    channel. Pass *explicit* to override entirely (e.g. a hand-cut tag).
+    channel. Releases use the minor after the last stable one, other builds use
+    ``BASE_VERSION``. Pass *explicit* to override entirely (e.g. a hand-cut tag).
     """
     if explicit:
         return explicit
-    base = read_base_version()
+    base = read_base_version() if channel == CHANNEL_DEV else next_release_base()
     stamp = datetime.now(timezone.utc).strftime("%y%m%d%H%M")
     version = f"{base}.{stamp}"
     if channel == CHANNEL_ALPHA:
@@ -658,7 +673,7 @@ def do_build(
     - channel: release channel (``stable`` / ``alpha`` / ``dev``) — controls the
       ``-alpha`` suffix and is recorded in the built package.
     - version: explicit full version override; otherwise computed from
-      ``BASE_VERSION`` + a UTC ``YYMMDDHHmm`` stamp.
+      the next minor version + a UTC ``YYMMDDHHmm`` stamp.
 
     One zip serves Maya 2023–2027: ``lib/`` is vendored for ``MIN_MAYA_PYTHON``.
     """
@@ -847,7 +862,7 @@ parser.add_argument(
     default=None,
     help=(
         "Explicit full version override (e.g. '1.0.2506071430'). When omitted "
-        "the version is computed from BASE_VERSION + a UTC YYMMDDHHmm stamp."
+        "the version is the next minor version + a UTC YYMMDDHHmm stamp."
     ),
 )
 args = parser.parse_args()

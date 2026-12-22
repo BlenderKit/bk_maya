@@ -1,7 +1,8 @@
 """Single source of truth for the Blendkit Maya plugin version.
 
-Humans edit :data:`BASE_VERSION` (``major.minor``) here — that is the only
-knob you normally touch. The **full** version string is
+Every stable release raises the minor version by itself. Humans edit
+:data:`BASE_VERSION` here only to start a new major line. The **full** version
+string is
 
     ``major.minor.YYMMDDHHmm``            (stable / dev)
     ``major.minor.YYMMDDHHmm-alpha``      (automated builds from ``main``)
@@ -25,7 +26,8 @@ from __future__ import annotations
 
 # ── Human-editable knob ───────────────────────────────────────────────────────
 BASE_VERSION = "1.0"
-"""``major.minor``. Bump by hand when cutting a new minor or major line."""
+"""Lowest ``major.minor`` to release. Releases raise the minor by themselves, so edit
+this only to start a new major line."""
 
 # ── Release channels ──────────────────────────────────────────────────────────
 CHANNEL_STABLE = "stable"
