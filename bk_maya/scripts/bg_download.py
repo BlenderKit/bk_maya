@@ -27,7 +27,7 @@ import urllib.parse
 import urllib.request
 import uuid
 
-EXPORT_FORMAT_VERSION = 6
+EXPORT_FORMAT_VERSION = 8
 """Oldest bk_client ``export_usd`` layout accepted from the cache.
 
 The recipe writes ``<stem>.export.json`` next to each export. A cached export
