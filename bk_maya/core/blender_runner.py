@@ -281,8 +281,17 @@ class BlenderJob(QObject):
         self._error_emitted = False
 
     # ------------------------------------------------------------------
-    def start(self, script_path: str, script_args: list[str], *, blender_exe: str = "") -> bool:
+    def start(
+        self,
+        script_path: str,
+        script_args: list[str],
+        *,
+        blender_exe: str = "",
+        extra_env: dict[str, str] | None = None,
+    ) -> bool:
         """Launch Blender.  Returns True on successful start.
+
+        *extra_env* is added to the environment of the Blender process.
 
         On failure the :pyattr:`failed` signal is emitted synchronously.
         """
@@ -307,7 +316,7 @@ class BlenderJob(QObject):
         # Launch Blender with a sanitized environment so its bundled Python is
         # used instead of the host DCC's (Maya sets PYTHONHOME/PYTHONPATH).
         proc_env = QProcessEnvironment()
-        for key, value in blender_subprocess_env().items():
+        for key, value in {**blender_subprocess_env(), **(extra_env or {})}.items():
             proc_env.insert(key, value)
         self._proc.setProcessEnvironment(proc_env)
 
