@@ -39,6 +39,7 @@ except Exception:  # pragma: no cover - non-Maya import path
     QObject = object  # type: ignore[assignment,misc]
     QEvent = QCursor = QApplication = Qt = QTimer = None  # type: ignore[assignment]
 
+from ..api.client import ASSET_TYPES
 from . import auth
 from .blender_runner import (
     MIN_BLENDER_MAJOR,
@@ -324,6 +325,7 @@ def _euler_from_normal_and_yaw(
 
 # Mirror of client/utils.go Slugify / GetAssetDirectoryName / PluralizeAssetType.
 _SLUG_RE = re.compile(r"[^a-z0-9]+")
+_ID_RE = re.compile(r"[A-Za-z0-9_-]{1,64}")
 
 
 def _slugify(name: str) -> str:
@@ -333,6 +335,39 @@ def _slugify(name: str) -> str:
 
 def _pluralize_asset_type(t: str) -> str:
     return "brushes" if t == "brush" else f"{t}s"
+
+
+def asset_cache_id(asset: dict[str, Any]) -> str:
+    """Asset id used in cache file names; ``ValueError`` when it is not a plain name."""
+    asset_id = str(asset.get("id") or asset.get("assetBaseId") or "asset")
+    if not _ID_RE.fullmatch(asset_id):
+        raise ValueError("The asset has an invalid id. Drag it in again from the asset bar.")
+    return asset_id
+
+
+def asset_cache_dir(asset: dict[str, Any]) -> str:
+    """Cache folder of *asset*, in the same layout as the Go client.
+
+    See ``GetAssetDirectoryName`` in client/utils.go:
+    ``<global_dir>/<assetType>s/<slug(name)[:16]>_<id>``.
+
+    Args:
+        asset: Search data of the asset.
+
+    Returns:
+        Absolute folder path; it may not exist yet.
+
+    Raises:
+        ValueError: If the asset type or id is not a known one.
+    """
+    asset_type = str(asset.get("assetType") or "model").lower()
+    if asset_type == "hdri":
+        asset_type = "hdr"
+    if asset_type not in ASSET_TYPES:
+        raise ValueError("The asset has an unknown type. Drag it in again from the asset bar.")
+    slug = _slugify(str(asset.get("name") or asset.get("displayName") or "asset"))
+    folder = f"{slug[:16]}_{asset_cache_id(asset)}"
+    return os.path.join(prefs.global_dir_resolved(), _pluralize_asset_type(asset_type), folder)
 
 
 # max_resolution pref → cache filename token (matches the Blender addon).
@@ -486,6 +521,13 @@ class _DownloadController:
         if self.is_hdri:
             return self._start_hdri()
 
+        try:
+            work_dir = asset_cache_dir(self.asset)
+        except ValueError as exc:
+            log.error("[BK download] %s", exc)
+            self._cancel_action(str(exc), settings_tab=None)
+            return False
+
         exe = find_blender_executable()
         if not exe:
             msg = (
@@ -522,17 +564,9 @@ class _DownloadController:
         # so a .blend already pulled in by a previous drag / by the Blender
         # addon is reused on the next drop and we never create a
         # "temp_downloads" sidecar folder.
-        asset_id = str(self.asset.get("id") or self.asset.get("assetBaseId") or "asset")
-        asset_name = str(self.asset.get("name") or self.asset.get("displayName") or "asset")
-        asset_type = str(self.asset.get("assetType") or "model").lower()
-        slug = _slugify(asset_name)
-        dir_slug = slug[:16] if len(slug) > 16 else slug
-        plural = _pluralize_asset_type(asset_type)
-        self.work_dir = os.path.join(
-            prefs.global_dir_resolved(),
-            plural,
-            f"{dir_slug}_{asset_id}",
-        )
+        asset_id = asset_cache_id(self.asset)
+        slug = _slugify(str(self.asset.get("name") or self.asset.get("displayName") or "asset"))
+        self.work_dir = work_dir
         os.makedirs(self.work_dir, exist_ok=True)
 
         res_key = _resolution_key(self.resolution)
@@ -560,7 +594,6 @@ class _DownloadController:
             "max_resolution": self.resolution,
             "blend_path": self.blend_path,
             "out_usd": self.out_usd,
-            "api_key": auth.get_api_key(),
             "work_dir": self.work_dir,
             "client_base_url": client_base_url,
             "client_token_paths": client_token_paths,
@@ -599,7 +632,12 @@ class _DownloadController:
                 _install_cancel_filter()
             except Exception as exc:
                 log.debug("Could not register cancel handle: %s", exc)
-        return self.job.start(script_path, [self.args_path], blender_exe=exe)
+        return self.job.start(
+            script_path,
+            [self.args_path],
+            blender_exe=exe,
+            extra_env={"BLENDKIT_API_KEY": auth.get_api_key() or ""},
+        )
 
     # ------------------------------------------------------------------
     def cancel(self) -> None:
@@ -668,17 +706,17 @@ class _DownloadController:
         except Exception:
             pass
 
-    def _cancel_action(self, message: str) -> None:
+    def _cancel_action(self, message: str, settings_tab: str | None = "Files") -> None:
         """Abort this drop cleanly: remove the placement gizmo, drop the job,
-        and surface *message* with a shortcut to the Blender path setting.
+        and surface *message* with a shortcut to *settings_tab*.
 
-        Used when the Blender executable is missing/invalid so the viewport
+        Used when the job cannot start, e.g. without Blender, so the viewport
         isn't left with a stuck "downloading" gizmo.
         """
         self._set_locator_state("idle")
         self._delete_locator()
         self._cleanup()
-        self._notify_ui(message, settings_tab="Files")
+        self._notify_ui(message, settings_tab=settings_tab)
 
     def _on_finished(self, out_path: str) -> None:
         if getattr(self, "_cancelled", False):
@@ -1125,11 +1163,13 @@ class _DownloadController:
         """
         if cmds is None:
             return False
-        asset_id = str(self.asset.get("id") or self.asset.get("assetBaseId") or "asset")
         asset_name = str(self.asset.get("name") or self.asset.get("displayName") or "asset")
-        slug = _slugify(asset_name)
-        dir_slug = slug[:16] if len(slug) > 16 else slug
-        self.work_dir = os.path.join(prefs.global_dir_resolved(), "hdrs", f"{dir_slug}_{asset_id}")
+        try:
+            self.work_dir = asset_cache_dir(self.asset)
+        except ValueError as exc:
+            log.error("[BK hdri] %s", exc)
+            self._cancel_action(str(exc), settings_tab=None)
+            return False
         try:
             os.makedirs(self.work_dir, exist_ok=True)
         except OSError as exc:
@@ -1149,8 +1189,9 @@ class _DownloadController:
         try:
             from . import client_lib
 
-            client_lib.ensure_running()
+            port = client_lib.ensure_running()
             base_url = client_lib.get_base_url()
+            token_paths = client_lib.token_paths(port)
         except Exception as exc:
             msg = f"Could not reach the Blendkit client to download the HDRI: {exc}"
             log.error("[BK hdri] %s", msg)
@@ -1162,7 +1203,7 @@ class _DownloadController:
         self._start_hdri_progress(asset_name)
         worker = threading.Thread(
             target=self._hdri_worker,
-            args=(base_url, asset_name),
+            args=(base_url, asset_name, token_paths),
             name="bk-hdri-download",
             daemon=True,
         )
@@ -1239,7 +1280,7 @@ class _DownloadController:
         except Exception:
             pass
 
-    def _hdri_worker(self, base_url: str, asset_name: str) -> None:
+    def _hdri_worker(self, base_url: str, asset_name: str, token_paths: list[str]) -> None:
         """Resolve + download the HDRI on a daemon thread (loopback HTTP)."""
         try:
             import uuid as _uuid
@@ -1259,6 +1300,7 @@ class _DownloadController:
                 addon_version=_client_addon_version(),
                 platform_version=platform.platform(),
                 scene_uuid=scene_uuid,
+                token_paths=token_paths,
             )
             ext = self._url_ext(signed) or ".exr"
             res_key = _resolution_key(self.resolution)
@@ -1268,7 +1310,7 @@ class _DownloadController:
             # Publish the target so the progress spinner can poll its size.
             self._hdri_dest = dest
             if not (os.path.isfile(dest) and os.path.getsize(dest) > 0):
-                download_file_via_client(base_url, signed, dest, app_id=_client_app_id())
+                download_file_via_client(base_url, signed, dest, app_id=_client_app_id(), token_paths=token_paths)
         except Exception as exc:
             log.exception("[BK hdri] download failed: %s", exc)
             err = str(exc)

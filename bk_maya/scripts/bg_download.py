@@ -22,8 +22,6 @@ import json
 import os
 import sys
 import traceback
-import urllib.error
-import urllib.parse
 import urllib.request
 import uuid
 
@@ -94,56 +92,8 @@ def log_line(msg: str) -> None:
 
 
 # ---------------------------------------------------------------------------
-# Resolution mapping (matches Blender addon's resolutions.py)
-# ---------------------------------------------------------------------------
-
-_RES_TO_FILETYPE = {
-    "512": "resolution_0_5K",
-    "1024": "resolution_1K",
-    "2048": "resolution_2K",
-    "4096": "resolution_4K",
-    "8192": "resolution_8K",
-}
-# Ordered from smallest to largest for fallback purposes.
-_RES_ORDER = ["512", "1024", "2048", "4096", "8192"]
-
-
-def pick_download_url(asset_data: dict, max_resolution: str) -> tuple[str, str]:
-    """Return ``(download_url, file_type_chosen)`` for *max_resolution*.
-
-    Falls back to lower resolutions, then to ``blend`` (original) if nothing
-    matching is available.
-    """
-    files = asset_data.get("files") or []
-    by_type: dict[str, dict] = {f.get("fileType", ""): f for f in files if f.get("fileType")}
-
-    candidates: list[str] = []
-    if max_resolution != "ORIGINAL" and max_resolution in _RES_TO_FILETYPE:
-        # try requested + smaller, in descending order
-        cutoff = _RES_ORDER.index(max_resolution)
-        candidates = [_RES_TO_FILETYPE[r] for r in reversed(_RES_ORDER[: cutoff + 1])]
-    # Always allow original blend as final fallback
-    candidates.append("blend")
-
-    for ft in candidates:
-        f = by_type.get(ft)
-        if not f:
-            continue
-        url = f.get("downloadUrl") or f.get("file_path") or ""
-        if url:
-            return url, ft
-
-    raise RuntimeError("No downloadable file found in asset data.")
-
-
-# ---------------------------------------------------------------------------
 # Download
 # ---------------------------------------------------------------------------
-
-# Hosts on which a Bearer token is required to fetch a signed CDN URL.
-# Anything else is treated as already-signed and we MUST NOT attach Bearer
-# auth (CDN/S3 reject any Authorization header that wasn't in the signature).
-_BK_API_HOSTS = {"blendkit.com", "www.blendkit.com"}
 
 # Maya max_resolution pref → Blendkit fileType / Go client resolution token.
 _RES_TO_RESOLUTION = {
@@ -154,14 +104,6 @@ _RES_TO_RESOLUTION = {
     "8192": "resolution_8K",
     "ORIGINAL": "ORIGINAL",
 }
-
-
-def _is_bk_api_url(url: str) -> bool:
-    try:
-        host = urllib.parse.urlparse(url).netloc.lower()
-    except Exception:
-        return False
-    return host in _BK_API_HOSTS
 
 
 def _client_headers(token_paths: list[str]) -> dict[str, str]:
@@ -246,7 +188,7 @@ def resolve_signed_url_via_client(
     signed = body.get("download_url") or ""
     if not signed:
         raise RuntimeError(f"Client did not return a download_url: {body}")
-    log_line(f"resolve_signed_url_via_client: signed={signed[:120]}…")
+    log_line(f"resolve_signed_url_via_client: signed={signed[:120]}...")
     return signed
 
 
@@ -260,111 +202,8 @@ def download_file_via_client(base_url: str, url: str, dest_path: str, *, app_id:
     os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
     status("Downloading")
     payload = {"app_id": app_id, "api_key": "", "url": url, "filepath": dest_path}
-    log_line(f"download_file_via_client: GET {url[:160]}… → {dest_path}")
+    log_line(f"download_file_via_client: GET {url[:160]}... -> {dest_path}")
     _client_post(base_url, "/wrappers/blocking_file_download", payload, token_paths=token_paths, timeout=900)
-    progress(0.70, "Downloaded")
-
-
-def resolve_signed_url(api_url: str, *, api_key: str, scene_uuid: str) -> str:
-    """Exchange a Blendkit API ``downloadUrl`` for a signed CDN URL.
-
-    Blendkit's search response returns ``downloadUrl`` values pointing at an
-    API endpoint (e.g. ``https://www.blendkit.com/api/v1/download/<id>/``).
-    Hitting it with ``Bearer`` auth + ``scene_uuid`` returns JSON like
-    ``{"filePath": "https://public.blendkit.com/.../file.blend?verify=..."}``.
-
-    If *api_url* is already on a non-blendkit.com host (i.e. CDN/S3), it's
-    returned unchanged.
-    """
-    if not _is_bk_api_url(api_url):
-        log_line(f"resolve_signed_url: skipping non-API host: {api_url}")
-        return api_url
-
-    if not api_key:
-        raise RuntimeError(
-            "Authentication required for signed download URL â€” please log in to Blendkit in Maya first."
-        )
-
-    sep = "&" if "?" in api_url else "?"
-    full = f"{api_url}{sep}scene_uuid={urllib.parse.quote(scene_uuid)}"
-    headers = {
-        "User-Agent": "Blendkit-Maya/0.1",
-        "Accept": "application/json",
-        "Authorization": f"Bearer {api_key}",
-    }
-    log_line(f"resolve_signed_url: GET {full}")
-    req = urllib.request.Request(full, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=30) as resp:
-            raw = resp.read().decode("utf-8", errors="replace")
-            ctype = resp.headers.get("Content-Type", "")
-            log_line(f"resolve_signed_url: status={resp.status} content-type={ctype} body-prefix={raw[:200]!r}")
-    except urllib.error.HTTPError as exc:
-        body = ""
-        try:
-            body = exc.read().decode("utf-8", errors="replace")[:500]
-        except Exception:
-            pass
-        raise RuntimeError(f"signed URL request returned HTTP {exc.code} {exc.reason} â€” body: {body}") from exc
-
-    try:
-        body = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"signed URL response was not JSON: {raw[:200]!r}") from exc
-
-    signed = body.get("filePath") or ""
-    if not signed:
-        raise RuntimeError(f"Server did not return filePath: {body}")
-    log_line(f"resolve_signed_url: signed={signed[:120]}â€¦")
-    return signed
-
-
-def download_file(url: str, dest_path: str, *, api_key: str = "") -> None:
-    """Download *url* to *dest_path* and emit BK_PROGRESS lines.
-
-    Signed CDN URLs include their own auth token in the query string, so we
-    must **not** send a ``Bearer`` header (it would be rejected as 400/403).
-    The Go client also explicitly clears the API key for the file fetch
-    (``client/download.go`` ``downloadAsset`` passes ``apiKey=""``).
-    """
-    headers = {
-        "User-Agent": "Blendkit-Maya/0.1",
-        # Mirror the Go client â€” allow compressed transfer (#1486).
-        "Cookie": "allow_compression=true",
-    }
-    if api_key and _is_bk_api_url(url):
-        # Only attach Bearer for blendkit.com API hosts (not CDN/S3).
-        headers["Authorization"] = f"Bearer {api_key}"
-
-    log_line(f"download_file: GET {url[:160]}â€¦")
-    req = urllib.request.Request(url, headers=headers)
-
-    status("Downloading")
-    try:
-        resp_cm = urllib.request.urlopen(req, timeout=60)
-    except urllib.error.HTTPError as exc:
-        body = ""
-        try:
-            body = exc.read().decode("utf-8", errors="replace")[:500]
-        except Exception:
-            pass
-        log_line(f"download_file: HTTPError body: {body}")
-        raise
-
-    with resp_cm as resp:
-        total = int(resp.headers.get("Content-Length") or 0)
-        os.makedirs(os.path.dirname(dest_path) or ".", exist_ok=True)
-        written = 0
-        chunk_size = 64 * 1024
-        with open(dest_path, "wb") as fh:
-            while True:
-                chunk = resp.read(chunk_size)
-                if not chunk:
-                    break
-                fh.write(chunk)
-                written += len(chunk)
-                if total:
-                    progress(written / total * 0.70, "Downloading")
     progress(0.70, "Downloaded")
 
 
@@ -495,7 +334,7 @@ def main() -> int:
     # Accept either ``out_usd`` (new) or ``out_glb`` (legacy) so we don't
     # break older Maya-side callers during the switchover.
     out_usd = args.get("out_usd") or args.get("out_glb", "")
-    api_key = args.get("api_key", "")
+    api_key = os.environ.pop("BLENDKIT_API_KEY", "")
     work_dir = args.get("work_dir") or os.path.dirname(out_usd) or "."
     # Maya-side computes the exact cache path so re-drops hit the existing
     # .blend instead of triggering a re-download.
@@ -520,59 +359,33 @@ def main() -> int:
         if not blend_path:
             blend_path = os.path.join(work_dir, f"_bk_dl_{asset_data.get('id', 'asset')}.blend")
 
-        if client_base_url:
-            # Preferred path: resolve + download through the Go client.
-            try:
-                signed_url = resolve_signed_url_via_client(
-                    client_base_url,
-                    asset_data,
-                    max_resolution,
-                    api_key=api_key,
-                    app_id=app_id,
-                    addon_version=addon_version,
-                    platform_version=platform_version,
-                    scene_uuid=scene_uuid,
-                    token_paths=client_token_paths,
-                )
-            except Exception as exc:
-                error(f"signed URL request failed: {exc}")
-                traceback.print_exc(file=sys.stdout)
-                return 1
-            try:
-                download_file_via_client(
-                    client_base_url, signed_url, blend_path, app_id=app_id, token_paths=client_token_paths
-                )
-            except Exception as exc:
-                error(f"download failed: {exc}")
-                traceback.print_exc(file=sys.stdout)
-                return 1
-        else:
-            # Legacy fallback (no client URL supplied): direct HTTPS.
-            try:
-                url, ft = pick_download_url(asset_data, max_resolution)
-                status(f"picked {ft}")
-                log_line(f"picked file type={ft} url={url}")
-            except Exception as exc:
-                error(str(exc))
-                return 1
-            try:
-                signed_url = resolve_signed_url(url, api_key=api_key, scene_uuid=scene_uuid)
-            except urllib.error.HTTPError as exc:
-                error(f"HTTP {exc.code} while requesting signed URL: {exc.reason}")
-                return 1
-            except Exception as exc:
-                error(f"signed URL request failed: {exc}")
-                traceback.print_exc(file=sys.stdout)
-                return 1
-            try:
-                download_file(signed_url, blend_path, api_key=api_key)
-            except urllib.error.HTTPError as exc:
-                error(f"HTTP {exc.code} while downloading: {exc.reason}")
-                return 1
-            except Exception as exc:
-                error(f"download failed: {exc}")
-                traceback.print_exc(file=sys.stdout)
-                return 1
+        if not client_base_url:
+            error("The Blendkit Client is not running, so the asset could not be downloaded.")
+            return 1
+        try:
+            signed_url = resolve_signed_url_via_client(
+                client_base_url,
+                asset_data,
+                max_resolution,
+                api_key=api_key,
+                app_id=app_id,
+                addon_version=addon_version,
+                platform_version=platform_version,
+                scene_uuid=scene_uuid,
+                token_paths=client_token_paths,
+            )
+        except Exception as exc:
+            error(f"signed URL request failed: {exc}")
+            traceback.print_exc(file=sys.stdout)
+            return 1
+        try:
+            download_file_via_client(
+                client_base_url, signed_url, blend_path, app_id=app_id, token_paths=client_token_paths
+            )
+        except Exception as exc:
+            error(f"download failed: {exc}")
+            traceback.print_exc(file=sys.stdout)
+            return 1
 
     try:
         # Prefer the MaterialX wrapper (.usda) written by the recipe; fall back

@@ -384,6 +384,97 @@ class StaleExportTest(unittest.TestCase):
     def test_nothing_cached(self):
         self.assertFalse(self.bg.discard_stale_export(self.usd))
 
+    def test_download_needs_client(self):
+        args = os.path.join(self.dir, "args.json")
+        self._write("args.json", json.dumps({"asset_data": {"id": "v1"}, "out_usd": self.usd}))
+        with patch.object(self.bg.sys, "argv", ["blender", "--", args]), patch.object(self.bg, "error") as error:
+            self.assertEqual(self.bg.main(), 1)
+        self.assertIn("Client is not running", error.call_args.args[0])
+
+
+class AssetCacheTest(unittest.TestCase):
+    ASSET = {"id": "v-1", "assetBaseId": "b1", "assetType": "model", "name": "Old Oak Tree With Leaves"}  # noqa: RUF012
+
+    def setUp(self):
+        self.download = _load_download()
+        self.addCleanup(sys.modules.pop, "bk_maya.core.download", None)
+        self.dir = tempfile.mkdtemp()
+        patcher = patch.object(type(self.download.prefs), "global_dir_resolved", lambda _self: self.dir)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_folder_matches_client_layout(self):
+        self.assertEqual(
+            self.download.asset_cache_dir(self.ASSET), os.path.join(self.dir, "models", "old-oak-tree-wit_v-1")
+        )
+        self.assertEqual(
+            self.download.asset_cache_dir({"id": "v1", "assetType": "hdri", "name": "Sky"}),
+            os.path.join(self.dir, "hdrs", "sky_v1"),
+        )
+
+    def test_unknown_type_or_id_is_refused(self):
+        for change in ({"assetType": "other/type"}, {"id": "../v1"}, {"id": "a b"}, {"id": "v1\n"}):
+            with self.assertRaises(ValueError):
+                self.download.asset_cache_dir({**self.ASSET, **change})
+
+    def test_invalid_assets_do_not_start(self):
+        for change in ({"id": "../v1"}, {"id": "../v1", "assetType": "hdr"}):
+            with (
+                patch.object(self.download, "cmds", MagicMock()),
+                patch.object(self.download, "BlenderJob") as job,
+                patch.object(self.download, "find_blender_executable") as find,
+                patch.object(self.download._DownloadController, "_cancel_action") as cancel,
+            ):
+                controller = self.download._DownloadController({**self.ASSET, **change}, (0, 0, 0), 0.0)
+                self.assertFalse(controller.start())
+            cancel.assert_called_once()
+            find.assert_not_called()
+            job.return_value.start.assert_not_called()
+        self.assertEqual(os.listdir(self.dir), [])
+
+    def test_key_is_passed_in_environment(self):
+        with (
+            patch.object(self.download, "BlenderJob") as job,
+            patch.object(self.download, "find_blender_executable", return_value="blender"),
+            patch.object(self.download, "query_blender_version", return_value=(5, 2, 0)),
+            patch.object(self.download.auth, "get_api_key", return_value="test-key"),
+            patch.object(client_lib, "ensure_running", return_value="62485"),
+        ):
+            controller = self.download._DownloadController(self.ASSET, (0, 0, 0), 0.0)
+            controller.start()
+        self.assertEqual(job.return_value.start.call_args.kwargs["extra_env"], {"BLENDKIT_API_KEY": "test-key"})
+        with open(controller.args_path, encoding="utf-8") as fh:
+            self.assertNotIn("test-key", fh.read())
+
+    def test_hdri_download_sends_client_token(self):
+        token = os.path.join(self.dir, "token")
+        with open(token, "w", encoding="utf-8") as fh:
+            fh.write("client-token")
+        from bk_maya.scripts import bg_download
+
+        replies = [json.dumps({"can_download": True, "download_url": "https://assets.blendkit.com/sky.exr"}), ""]
+        requests = []
+
+        def _open(request, timeout=None):
+            requests.append(request)
+            reply = MagicMock()
+            reply.__enter__.return_value.read.return_value = replies.pop(0).encode()
+            return reply
+
+        with patch.object(self.download, "BlenderJob"):
+            controller = self.download._DownloadController({**self.ASSET, "assetType": "hdr"}, (0, 0, 0), 0.0)
+        controller.work_dir = self.dir
+        with (
+            patch.object(bg_download.urllib.request, "urlopen", _open),
+            patch.object(controller, "_main_thread", lambda fn: fn()),
+            patch.object(controller, "_hdri_downloaded") as done,
+            patch.object(controller, "_hdri_failed") as failed,
+        ):
+            controller._hdri_worker("http://127.0.0.1:62485", "Sky", [token])
+        failed.assert_not_called()
+        done.assert_called_once()
+        self.assertEqual([r.get_header("Blendkit-client-token") for r in requests], ["client-token"] * 2)
+
 
 class EnvironmentInfoTest(unittest.TestCase):
     def test_environment_info(self):
