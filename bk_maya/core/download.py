@@ -1033,7 +1033,7 @@ class _DownloadController:
         # Ask the stage to load right away so the bounding box is available
         # for positioning below.
         try:
-            cmds.getAttr(shape + ".outStageData")
+            cmds.dgeval(shape + ".outStageData")  # getAttr would print an error
         except Exception:
             pass
 

@@ -196,23 +196,37 @@ def _local_to_world(pt: tuple, loc: tuple, rot_y: float, normal: tuple) -> tuple
 
 # --- Proxor hologram-mesh draw ---------------------------------------------
 # Mirrors the Blender addon's draw_proxor_download() look (mesh + vertical
-# alpha gradient + progress reveal sweep), minus the glowing back-face outline.
+# brightness gradient + progress reveal), minus the glowing back-face outline.
+#
+# The mesh is solid on purpose: MUIDrawManager blends translucent triangles in
+# the order they are listed, so overlapping parts would show up as patches.
 #
 # The PRX mesh section stores triangle vertices consecutively (3 verts per
 # triangle, no index buffer).  We:
+#  * cut the triangles off at the reveal height while downloading;
 #  * transform each vert to world space (rotate around local-Y, align to
 #    the surface normal, translate to *loc*);
-#  * compute a per-vertex RGBA where alpha = hologram-gradient * reveal-band
-#    using the vertex's *local-Y* (height above the ground), matching
-#    bl_proxor.draw._apply_vertical_gradient();
-#  * cull whole triangles fully above the reveal band so we don't pay for
-#    invisible geometry.
+#  * darken the green towards the bottom, using the vertex's *local-Y*
+#    (height above the ground).
 _PROXOR_HOLO_RGB = (0.0, 1.0, 0.0)  # green - matches addon's draw_proxor_download default
 _PROXOR_IDLE_RGB = (0.0, 1.0, 0.0)
 _PROXOR_GRAD_LOW = 0.35
 _PROXOR_GRAD_HIGH = 1.00
-_PROXOR_BAND_WIDTH = 0.10
-_PROXOR_ALPHA_TOP = 0.45
+
+
+def _clip_triangle_below(triangle: tuple, y_limit: float) -> list:
+    """Return the part of *triangle* at or below *y_limit* as a flat vertex list."""
+    if all(v[1] <= y_limit for v in triangle):
+        return list(triangle)
+    kept = []
+    for start, end in zip(triangle, triangle[1:] + triangle[:1]):
+        if start[1] <= y_limit:
+            kept.append(start)
+        if (start[1] <= y_limit) != (end[1] <= y_limit):
+            t = (y_limit - start[1]) / (end[1] - start[1])
+            kept.append(tuple(p + (q - p) * t for p, q in zip(start, end)))
+    # A cut triangle is a triangle or a quad; split the quad as a fan.
+    return [v for i in range(1, len(kept) - 1) for v in (kept[0], kept[i], kept[i + 1])]
 
 
 def _draw_proxor_mesh(
@@ -226,51 +240,30 @@ def _draw_proxor_mesh(
     vis_pct_float: float,
     downloading: bool,
 ) -> None:
-    """Draw the proxor mesh as translucent triangles with reveal sweep.
+    """Draw the proxor mesh as solid triangles, up to the reveal height.
 
     *verts_local* is a flat list of ``(x, y, z)`` tuples, 3 consecutive
     verts = 1 triangle, in the locator's local space (Maya internal units).
     """
-    n = len(verts_local) // 3
-    if n <= 0:
+    if downloading and vis_pct_float <= 0.0:
         return
-
     y_range = max(1e-6, y_max - y_min)
-    half_band = _PROXOR_BAND_WIDTH * 0.5
-    # smoothstep band centre sweeps from below mesh (vis=0) to above (vis=1)
-    band_centre = -half_band + vis_pct_float * (1.0 + _PROXOR_BAND_WIDTH)
-    band_low = band_centre - half_band
-    band_high = band_centre + half_band
-    band_span = max(band_high - band_low, 1e-8)
+    reveal_y = y_min + vis_pct_float * y_range
+    clip = downloading and vis_pct_float < 1.0
 
     r, g, b = _PROXOR_HOLO_RGB if downloading else _PROXOR_IDLE_RGB
 
     pos_array = om2.MPointArray()
     col_array = om2.MColorArray()
 
-    for tri in range(n):
-        i0 = tri * 3
-        v0 = verts_local[i0]
-        v1 = verts_local[i0 + 1]
-        v2 = verts_local[i0 + 2]
-        # Quick triangle cull: if all 3 verts are above the reveal band,
-        # the whole triangle is invisible -> skip.
-        t0 = (v0[1] - y_min) / y_range
-        t1 = (v1[1] - y_min) / y_range
-        t2 = (v2[1] - y_min) / y_range
-        if min(t0, t1, t2) >= band_high:
-            continue
-
-        for vert, t in ((v0, t0), (v1, t1), (v2, t2)):
+    for i0 in range(0, len(verts_local) - 2, 3):
+        triangle = tuple(verts_local[i0 : i0 + 3])
+        for vert in _clip_triangle_below(triangle, reveal_y) if clip else triangle:
             wx, wy, wz = _local_to_world(vert, loc, rot_y, normal)
             pos_array.append(om2.MPoint(wx, wy, wz))
-            t_c = max(0.0, min(1.0, t))
-            v_mult = _PROXOR_GRAD_LOW + (_PROXOR_GRAD_HIGH - _PROXOR_GRAD_LOW) * t_c
-            hologram_a = 1.0 + (_PROXOR_ALPHA_TOP - 1.0) * t_c
-            s = max(0.0, min(1.0, (t_c - band_low) / band_span))
-            reveal_a = 1.0 - (s * s * (3.0 - 2.0 * s))  # smoothstep
-            a = hologram_a * reveal_a
-            col_array.append(om2.MColor((r * v_mult, g * v_mult, b * v_mult, a)))
+            t = max(0.0, min(1.0, (vert[1] - y_min) / y_range))
+            v_mult = _PROXOR_GRAD_LOW + (_PROXOR_GRAD_HIGH - _PROXOR_GRAD_LOW) * t
+            col_array.append(om2.MColor((r * v_mult, g * v_mult, b * v_mult, 1.0)))
 
     if len(pos_array) == 0:
         return
