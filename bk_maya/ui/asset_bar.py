@@ -156,7 +156,9 @@ class _SmoothScrollArea(QScrollArea):
             bar.setValue(int(round(self._target)))  # noqa: RUF046
             self._anim.stop()
             return
-        bar.setValue(int(round(cur + diff * self._EASE)))  # noqa: RUF046
+        # At least one pixel: smaller steps round to nothing and never arrive.
+        step = max(1.0, abs(diff) * self._EASE)
+        bar.setValue(int(round(cur + (step if diff > 0 else -step))))  # noqa: RUF046
 
 
 # ---------------------------------------------------------------------------
@@ -1440,34 +1442,25 @@ class AssetGrid(QWidget):
             self._cols = self._cols_for_width(vw)
             self._last_vw = vw
         self._container.reflow(self._tiles, self._cols, self._tile_w())
+        # A larger panel or more columns can leave room for another page.
+        QTimer.singleShot(0, self._check_scroll_threshold)
 
     # ── Infinite scroll ───────────────────────────────────────────────────
 
-    def _on_scroll(self, value: int) -> None:
-        """Trigger next-page load when user scrolls to 80 % of content.
-        Auto-fill (content shorter than viewport) is handled by
-        _check_scroll_threshold; this handler only fires on real scrolling.
-        """
-        bar = self._scroll.verticalScrollBar()
-        mx = bar.maximum()
-        if mx == 0:
-            return  # no scrollbar yet — auto-fill is not this handler's job
-        more = (self._total == 0) or (len(self._results) < self._total)
-        if more and value >= mx * 0.80:
-            self._load_next_page()
+    def _on_scroll(self, _value: int) -> None:
+        self._check_scroll_threshold()
 
     def _load_next_page(self) -> None:
         if self._loading:
             return
         if self._total > 0 and len(self._results) >= self._total:
             return
-        if not self._results:
+        if not self._results or not self._next_url:
             return
         if self._listing:
-            if self._next_url:
-                self._loading = True
-                self._add_placeholders(min(PAGE_SIZE, self._total - len(self._results)))
-                self._fetch_collections(bk_collections.page_url(self._next_url))
+            self._loading = True
+            self._add_placeholders(min(PAGE_SIZE, self._total - len(self._results)))
+            self._fetch_collections(bk_collections.page_url(self._next_url))
             return
         self._loading = True
         log.debug("Loading next page, offset=%d next_url=%r", len(self._results), self._next_url or "(none)")
@@ -1774,7 +1767,9 @@ class AssetGrid(QWidget):
                 else:
                     self._set_status("No results found.")
             else:
+                # Nothing new on this page; the next one may have more.
                 self._trim_placeholders()
+                QTimer.singleShot(0, self._check_scroll_threshold)
             return
 
         self._stack.setCurrentIndex(0)
@@ -1800,7 +1795,7 @@ class AssetGrid(QWidget):
         self._results.extend(results)
         self._trim_placeholders()
 
-        # Scrollbar maximum just changed — re-check 80 % threshold
+        # Scrollbar maximum just changed — check whether to load more
         QTimer.singleShot(0, self._check_scroll_threshold)
 
     def _on_error(self, message: str) -> None:
@@ -1810,20 +1805,15 @@ class AssetGrid(QWidget):
         self._set_status(f"Search error:\n{message}")
 
     def _check_scroll_threshold(self) -> None:
-        """Load the next page when:
-        - The user has scrolled to ≥ 80 % of the current content, OR
-        - The content does not yet fill the viewport (scrollbar max == 0)
-          and there are still more results to fetch.
+        """Load the next page when the end of the content is near.
 
-        This second condition is what makes the grid auto-fill: after each
-        page the Qt event loop settles, max is recomputed, and if the
-        viewport is still not full we immediately kick off another page.
+        That is the last 20 % of the scroll range, but at least one row of
+        tiles. Content that does not fill the panel, or is only slightly
+        taller, therefore loads more without any scrolling.
         """
         bar = self._scroll.verticalScrollBar()
-        mx = bar.maximum()
-        more = (self._total == 0) or (len(self._results) < self._total)
-
-        if more and (mx == 0 or bar.value() >= mx * 0.80):
+        remaining = bar.maximum() - bar.value()
+        if remaining <= max(self._tile_w(), bar.maximum() * 0.20):
             self._load_next_page()
 
 
